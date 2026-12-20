@@ -1,0 +1,10 @@
+{
+    "100-1": {
+        "Customer/Project": "Acme Corp : Building A Retrofit",
+        "Custom WBS Task": "100-1 Fabrication"
+    },
+    "200-2": {
+        "Customer/Project": "Globex Industries : Warehouse Upgrade",
+        "Custom WBS Task": "200-2 Installation"
+    }
+}

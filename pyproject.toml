@@ -1,0 +1,44 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "netsuite-po"
+version = "2.0.0"
+description = "Convert purchase orders, spreadsheets, and invoices into NetSuite-ready CSV imports using Gemini."
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "streamlit>=1.45.0",
+    "pandas>=2.2.0",
+    "google-genai>=1.0.0",
+    "pydantic>=2.0",
+    "tenacity>=8.2.0",
+    "requests>=2.31.0",
+    "openpyxl>=3.1.0",
+    "python-calamine>=0.3.0",
+    "lxml>=5.0.0",
+    "beautifulsoup4>=4.12.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0",
+    "ruff>=0.6.0",
+]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
+addopts = "-ra"
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]
+ignore = ["E501"]
