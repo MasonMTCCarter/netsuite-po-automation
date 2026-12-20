@@ -4,17 +4,17 @@ A modular Streamlit application that extracts purchase order line items and ship
 
 ## Screenshots
 
-### Order Ingestion & Theme Switcher (Dark Mode)
+### Order Intake & Configuration (Light Mode)
 
-![NetSuite PO Import Generator dark mode UI showing Step 1 PO Details and Step 2 Order Source](docs/screenshots/streamlit-ui-hero-dark-1080p.png)
+![NetSuite PO Import Generator light mode UI showing Step 1 PO Details, Step 2 Order Source, and Configuration controls](docs/screenshots/netsuite-po-intake-light.png)
 
-### Configuration, Special Instructions & PR Mappings (Light Mode)
+### Pre-Export Checks, AI Quick Edits & CSV Export
 
-![NetSuite PO Import Generator light mode UI showing Configuration & Settings with Special Instructions and Manage Mappings tabs](docs/screenshots/streamlit-ui-config-light-1080p.png)
+![NetSuite PO Import Generator light mode UI showing NetSuite Pre-Export Checks, AI Quick Edits, interactive line-item review, and CSV export](docs/screenshots/netsuite-po-review-edits-light.png)
 
-### AI Quick Edits, Interactive Review & CSV Export
+### Structured JSON Extraction
 
-![NetSuite PO Import Generator Step 3 review grid showing AI Quick Edits, confidence scores, CSV download, and Session Audit Log](docs/screenshots/streamlit-ui-review-export-1080p.png)
+![NetSuite PO Import Generator light mode UI showing structured JSON line-item extraction and confidence scores](docs/screenshots/netsuite-po-json-output-light.png)
 
 ## Key Features
 
