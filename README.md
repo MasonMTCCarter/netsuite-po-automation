@@ -1,51 +1,99 @@
-# NetSuite PO Import Generator (v2)
+# NetSuite PO Import Generator
 
-A modular Streamlit application that extracts purchase order line items and shipping costs from PDFs, images, Excel workbooks (`.xlsx`, `.xls`, and HTML-masked `.xls`), CSV files, or pasted text using the official `google-genai` SDK, maps PR numbers to NetSuite Customer/Project and WBS Task values, and exports sanitized NetSuite-ready CSV files.
+A modular Streamlit application that extracts purchase order line items and shipping costs from vendor quotes, invoices, spreadsheets, or pasted text using the `google-genai` SDK, maps PR numbers to NetSuite Customer/Project and WBS Task values, runs pre-export validation checks, and exports sanitized NetSuite-ready CSV files.
 
-## v2 Modular Architecture
+## Key Features
+
+- **Multi-Format Ingestion:** Supports PDF, PNG, JPG/JPEG, CSV, XLSX, XLS, and legacy HTML-masked `.xls` vendor exports (10 MB upload limit), as well as raw pasted text.
+- **Structured AI Extraction & Fallback:** Uses Pydantic v2 schemas (`OrderOutput`, `LineItem`, `QuickEditCommand`) with `tenacity` retries and multi-model fallback chains for both document extraction and Flash-first natural-language **AI Quick Edits**.
+- **Deterministic Post-Processing Pipeline:** Coerces numeric fields, consolidates split shipments, splits combo PR rows from config-driven rules (flagging indivisible quantities for review), applies longest-key-first hyphen-safe PR mappings, and recalculates line amounts live.
+- **Interactive Review & Pre-Export Validation:** Fragment-isolated Step 3 review grid highlights low-confidence rows (`< 0.8`), supports reactive Step 1 PO/date edits without re-running extraction, offers inline quick-add for unmapped PR numbers, and flags zero-cost rows, missing MPNs, blank PO numbers, unmapped PRs, or duplicate MPNs before export.
+- **Hardened Export & Persistence:** Neutralizes spreadsheet formula injection (`=`, `+`, `-`, `@`) on CSV export, sanitizes download filenames, supports optional HMAC-protected password gating (`APP_PASSWORD`), and optionally syncs `pr_mappings.json` and `audit_log.json` to GitHub via the Contents API (15s timeout, 409 conflict retry/merge, 500-entry cap, and local fallback).
+- **Themeable UI:** Includes Light, Dark, and Holiday themes plus optional drop-in branding (`logo.png` in the project root).
+
+## Project Structure
 
 ```text
-app.py                          # Thin Streamlit Community Cloud entrypoint
-pyproject.toml                  # Package metadata, runtime/dev deps, Ruff & Pytest config
+app.py                          # Streamlit entrypoint
+pyproject.toml                  # Package metadata, runtime/dev dependencies, Ruff & Pytest config
 requirements.txt                # Streamlit Community Cloud dependency list
+pr_mappings.example.json        # Example PR -> NetSuite Customer/Project & WBS Task mappings
+combo_splits.example.json       # Example combo PR split rules
+.streamlit/
+└── config.toml                 # Default Streamlit theme configuration
 src/netsuite_po/
 ├── config.py                   # Streamlit Secrets loading (surfaces TOML syntax errors) & HMAC auth gate
 ├── schemas.py                  # Pydantic v2 models (LineItem, OrderOutput, QuickEditCommand, ComboSplitRule, AuditEntry)
-├── gemini_client.py            # Unified google-genai client with tenacity retries & multi-model fallback chain
+├── gemini_client.py            # Unified google-genai client with tenacity retries & multi-model fallback chains
 ├── parsers.py                  # PDF, image, CSV, XLSX, XLS, and HTML-masked XLS ingestion (10 MB limit)
-├── transforms.py               # Deterministic pipeline: coerce -> consolidate -> combo split -> PR map -> recalc -> sanitize
-├── storage.py                  # Hardened GitHub Contents API persistence (timeout=15s, 409 retry/merge, 500-entry cap, remote read fallback)
-└── ui.py                       # Cached logo rendering, themed header, Dark/Light theme, Step 1/2/3 UI & Audit Log
+├── transforms.py               # Deterministic pipeline: coerce -> consolidate -> combo split -> PR map -> recalc -> validate -> sanitize
+├── storage.py                  # Hardened GitHub Contents API persistence (timeout=15s, 409 retry/merge, 500-entry cap)
+└── ui.py                       # Themed header, Light/Dark/Holiday switcher, Step 1/2/3 UI, inline PR quick-add & Audit Log
 tests/
-├── test_transforms.py
-├── test_storage.py
 ├── test_gemini_client.py
 ├── test_parsers.py
+├── test_storage.py
+├── test_transforms.py
 └── test_ui_helpers.py
 ```
 
-## Local Development (`uv` Workflow)
+## Quick Start
 
-1. Create a virtual environment and install the package with dev dependencies:
-   ```bash
-   uv venv
-   uv pip install -e ".[dev]"
-   ```
-2. Copy the example configuration templates if needed:
-   ```bash
-   cp pr_mappings.example.json pr_mappings.json
-   cp combo_splits.example.json combo_splits.json
-   ```
-3. Create `.streamlit/secrets.toml` with at least `GEMINI_API_KEY` (see the table below).
-4. Run the Streamlit app locally:
-   ```bash
-   uv run streamlit run app.py
-   ```
+### 1. Install dependencies
 
-## Testing, Linting & Verification
+Using `uv` (recommended):
 
 ```bash
-# Run full unit test suite
+uv venv
+uv pip install -e ".[dev]"
+```
+
+Or using standard `pip`:
+
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -e ".[dev]"
+```
+
+### 2. Copy example configuration files
+
+```bash
+cp pr_mappings.example.json pr_mappings.json
+cp combo_splits.example.json combo_splits.json
+```
+
+*(Optional)* Drop a `logo.png` file in the project root to display a custom logo in the header and login screen. Local runtime files (`pr_mappings.json`, `combo_splits.json`, `audit_log.json`, `logo.png`, and `.streamlit/secrets.toml`) are gitignored.
+
+### 3. Configure Streamlit Secrets
+
+Create `.streamlit/secrets.toml` with at least `GEMINI_API_KEY`:
+
+```toml
+GEMINI_API_KEY = "your-gemini-api-key"
+
+# Optional: password gate (omit for passwordless local development)
+# APP_PASSWORD = "your-shared-password"
+
+# Optional: GitHub persistence for pr_mappings.json and audit_log.json
+# GITHUB_TOKEN = "github_pat_..."
+# GITHUB_DATA_REPO = "owner/private-data-repo"
+# GITHUB_DATA_BRANCH = "data"
+
+# Optional: company name referenced in the prompt's "no PR guessing" rule
+# COMPANY_NAME = "Acme Corp"
+```
+
+### 4. Run the app
+
+```bash
+uv run streamlit run app.py
+```
+
+## Testing & Linting
+
+```bash
+# Run the full unit test suite (32 tests)
 uv run pytest -v
 
 # Lint and format check with Ruff

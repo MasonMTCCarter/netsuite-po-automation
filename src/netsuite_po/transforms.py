@@ -234,7 +234,7 @@ def process_order_dataframe(
     combo_rules: Sequence[ComboSplitRule | dict[str, Any]] | None = None,
     expected_date: str | None = None,
 ) -> tuple[pd.DataFrame, bool]:
-    """Run the canonical v2 processing pipeline in strict deterministic order."""
+    """Run the canonical order-processing pipeline in strict deterministic order."""
     if df is None or df.empty:
         empty_df = pd.DataFrame(columns=NETSUITE_BASE_COLUMNS)
         if expected_date:

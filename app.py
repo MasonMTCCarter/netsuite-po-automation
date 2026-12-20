@@ -1,4 +1,4 @@
-"""Thin Streamlit Community Cloud entrypoint for NetSuite PO Import Generator v2."""
+"""Streamlit entrypoint for the NetSuite PO Import Generator."""
 
 from __future__ import annotations
 

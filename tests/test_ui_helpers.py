@@ -11,7 +11,7 @@ from netsuite_po.ui import (
 
 
 def test_build_header_html_has_no_blank_lines_or_indented_code_blocks() -> None:
-    """Regression test for BUG-01: Light/Dark header HTML must never trigger CommonMark code blocks."""
+    """Header HTML must stay single-line without indented blocks so CommonMark never renders code blocks."""
     for theme in ("light", "dark", "holiday"):
         html = build_header_html(theme, "data:image/png;base64,AAAA")
         assert "\n" not in html
@@ -34,7 +34,7 @@ def test_build_header_html_omits_logo_when_unset() -> None:
 
 
 def test_has_pending_editor_changes() -> None:
-    """Regression test for BUG-03/BUG-08: detect pending st.data_editor mutations."""
+    """Detect uncommitted edits, additions, or deletions in st.data_editor state."""
     assert not _has_pending_editor_changes(None)
     assert not _has_pending_editor_changes({})
     assert not _has_pending_editor_changes(
@@ -50,7 +50,7 @@ def test_has_pending_editor_changes() -> None:
 
 
 def test_css_regression_guardrails() -> None:
-    """Verify P0-P3 CSS fixes remain intact in BASE_CSS and DARK_VARS."""
+    """Verify core layout, responsive, and dark-theme CSS rules remain intact."""
     assert "padding-top: 4.25rem !important;" in BASE_CSS
     assert '[data-testid="stColumn"]:nth-of-type(2)' in BASE_CSS
     assert '[class*="st-key-po_card_"]' in BASE_CSS
