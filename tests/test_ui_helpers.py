@@ -62,3 +62,22 @@ def test_css_regression_guardrails() -> None:
     assert '[data-testid="stExpander"] details[open] > summary' in DARK_VARS
     assert '[data-testid="stFileUploaderFile"]' in DARK_VARS
     assert '[data-testid="stPopoverBody"]' in DARK_VARS
+
+
+def test_parse_mappings_editor_df_filters_blank_and_nan_rows() -> None:
+    """Verify Manage Mappings editor parser strips whitespace and ignores incomplete/NaN rows."""
+    import pandas as pd
+
+    from netsuite_po.ui import _parse_mappings_editor_df
+
+    df = pd.DataFrame(
+        [
+            {"PR Keyword": " 100-1 ", "Customer/Project": "Acme", "Custom WBS Task": "100-1 Fab"},
+            {"PR Keyword": None, "Customer/Project": "Missing", "Custom WBS Task": "WBS"},
+            {"PR Keyword": "nan", "Customer/Project": "Bad", "Custom WBS Task": "WBS"},
+            {"PR Keyword": "200", "Customer/Project": " ", "Custom WBS Task": "200 WBS"},
+        ]
+    )
+    assert _parse_mappings_editor_df(df) == {
+        "100-1": {"Customer/Project": "Acme", "Custom WBS Task": "100-1 Fab"}
+    }

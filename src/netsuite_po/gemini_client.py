@@ -229,6 +229,17 @@ class GeminiClient:
                 )
         raise RuntimeError("Retry loop exited unexpectedly.")  # pragma: no cover
 
+    def _try_model(
+        self,
+        model_name: str,
+        contents: Any,
+        config: types.GenerateContentConfig,
+        response_schema: type[T],
+    ) -> tuple[T, str, dict[str, Any]]:
+        response = self._call_model_with_retry(model_name, contents, config)
+        parsed_obj, raw_dict = self._parse_response(response, response_schema)
+        return parsed_obj, model_name, raw_dict
+
     def generate_structured(
         self,
         contents: Any,
@@ -247,26 +258,19 @@ class GeminiClient:
         active_models = tuple(models) if models is not None else self.models
         self.last_fallback_notes = []
         last_error: Exception | None = None
-        for idx, model_name in enumerate(active_models):
+        for model_name in active_models:
             try:
-                response = self._call_model_with_retry(model_name, contents, config)
-                parsed_obj, raw_dict = self._parse_response(response, response_schema)
-                return parsed_obj, model_name, raw_dict
+                return self._try_model(model_name, contents, config, response_schema)
             except Exception as exc:
-                if is_fallback_error(exc):
-                    last_error = exc
-                    self.last_fallback_notes.append(f"{model_name}: {exc}")
-                    if idx < len(active_models) - 1:
-                        continue
-                    raise GeminiFallbackExhaustedError(
-                        f"All fallback models exhausted ({', '.join(active_models)}). "
-                        f"Last error: {exc}"
-                    ) from exc
-                raise
+                if not is_fallback_error(exc):
+                    raise
+                last_error = exc
+                self.last_fallback_notes.append(f"{model_name}: {exc}")
 
         raise GeminiFallbackExhaustedError(
-            f"All fallback models exhausted. Last error: {last_error}"
-        )
+            f"All fallback models exhausted ({', '.join(active_models)}). "
+            f"Last error: {last_error}"
+        ) from last_error
 
     @staticmethod
     def _check_finish_reason(response: Any) -> None:

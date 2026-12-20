@@ -101,6 +101,55 @@ def consolidate_split_items(df: pd.DataFrame) -> pd.DataFrame:
     return pd.DataFrame(merged_rows, columns=original_cols).reset_index(drop=True)
 
 
+def _find_combo_rule(
+    pr_str: str,
+    rules: Sequence[ComboSplitRule],
+) -> tuple[str, list[str]] | None:
+    """Return the first (pattern, targets) matching pr_str, or None."""
+    for rule in rules:
+        for pattern in rule.patterns:
+            if pattern in pr_str:
+                return pattern, rule.targets
+    return None
+
+
+def _expand_combo_row(
+    row: pd.Series,
+    row_pos: int,
+    matched_pattern: str,
+    matched_targets: list[str],
+) -> list[pd.Series]:
+    """Expand a divisible combo PR row into one suffixed row per target PR."""
+    qty_val = float(row.get("Qty", 1.0))
+    cost_val = float(row.get("Cost Price", 0.0))
+    split_qty = int(qty_val / len(matched_targets))
+    split_amount = round(float(split_qty) * cost_val, 2)
+
+    line_base = str(row.get("Line Item", row_pos))
+    clean_digits = "".join(c for c in line_base if c.isdigit())
+    base_number = clean_digits if clean_digits else str(row_pos)
+    pr_str = str(row.get("PR #", ""))
+
+    expanded: list[pd.Series] = []
+    for idx_t, target_pr in enumerate(matched_targets):
+        split_row = row.copy()
+        split_row["Line Item"] = f"{base_number}{chr(ord('A') + idx_t)}"
+        split_row["PR #"] = pr_str.replace(matched_pattern, target_pr)
+        split_row["Qty"] = split_qty
+        split_row["Amount"] = split_amount
+        expanded.append(split_row)
+    return expanded
+
+
+def _flag_indivisible_combo_row(row: pd.Series) -> pd.Series:
+    """Mark an indivisible combo PR row for manual adjustment."""
+    flagged = row.copy()
+    flagged["Confidence Score"] = 0.0
+    flagged["Customer/Project"] = "⚠️ MANUAL SPLIT REQ"
+    flagged["Custom WBS Task"] = "⚠️ MANUAL SPLIT REQ"
+    return flagged
+
+
 def split_combo_pr_rows(
     df: pd.DataFrame | None,
     combo_rules: Sequence[ComboSplitRule | dict[str, Any]] | None = None,
@@ -117,49 +166,18 @@ def split_combo_pr_rows(
     has_indivisible = False
 
     for row_pos, (_, row) in enumerate(df.iterrows(), start=1):
-        pr_str = str(row.get("PR #", ""))
-        matched_pattern: str | None = None
-        matched_targets: list[str] | None = None
-
-        for rule in rules:
-            for pattern in rule.patterns:
-                if pattern in pr_str:
-                    matched_pattern = pattern
-                    matched_targets = rule.targets
-                    break
-            if matched_pattern:
-                break
-
-        if matched_pattern and matched_targets:
-            qty_val = float(row.get("Qty", 1.0))
-            cost_val = float(row.get("Cost Price", 0.0))
-            divisor = len(matched_targets)
-
-            if qty_val > 0 and qty_val % divisor == 0:
-                split_qty = int(qty_val / divisor)
-                split_amount = round(float(split_qty) * cost_val, 2)
-
-                line_base = str(row.get("Line Item", row_pos))
-                clean_digits = "".join(c for c in line_base if c.isdigit())
-                base_number = clean_digits if clean_digits else str(row_pos)
-
-                for idx_t, target_pr in enumerate(matched_targets):
-                    suffix = chr(ord("A") + idx_t)
-                    split_row = row.copy()
-                    split_row["Line Item"] = f"{base_number}{suffix}"
-                    split_row["PR #"] = pr_str.replace(matched_pattern, target_pr)
-                    split_row["Qty"] = split_qty
-                    split_row["Amount"] = split_amount
-                    new_rows.append(split_row)
-            else:
-                has_indivisible = True
-                row_copy = row.copy()
-                row_copy["Confidence Score"] = 0.0
-                row_copy["Customer/Project"] = "⚠️ MANUAL SPLIT REQ"
-                row_copy["Custom WBS Task"] = "⚠️ MANUAL SPLIT REQ"
-                new_rows.append(row_copy)
-        else:
+        match = _find_combo_rule(str(row.get("PR #", "")), rules)
+        if match is None:
             new_rows.append(row.copy())
+            continue
+
+        matched_pattern, matched_targets = match
+        qty_val = float(row.get("Qty", 1.0))
+        if qty_val > 0 and qty_val % len(matched_targets) == 0:
+            new_rows.extend(_expand_combo_row(row, row_pos, matched_pattern, matched_targets))
+        else:
+            has_indivisible = True
+            new_rows.append(_flag_indivisible_combo_row(row))
 
     return pd.DataFrame(new_rows).reset_index(drop=True), has_indivisible
 
@@ -167,6 +185,22 @@ def split_combo_pr_rows(
 def _compile_pr_key_pattern(key: str) -> re.Pattern[str]:
     """Compile a hyphen-aware boundary regex so base key '100' never matches '100-99'."""
     return re.compile(r"(?<![A-Za-z0-9-])" + re.escape(key) + r"(?![A-Za-z0-9-])", re.IGNORECASE)
+
+
+def _has_warning_flag(row: pd.Series) -> bool:
+    return str(row.get("Custom WBS Task", "")).startswith("⚠️") or str(
+        row.get("Customer/Project", "")
+    ).startswith("⚠️")
+
+
+def _find_matching_pr_key(
+    pr_val: str,
+    compiled_rules: Sequence[tuple[str, re.Pattern[str]]],
+) -> str | None:
+    for key, pattern in compiled_rules:
+        if pattern.search(pr_val):
+            return key
+    return None
 
 
 def apply_pr_mappings(
@@ -187,17 +221,12 @@ def apply_pr_mappings(
     compiled_rules = [(key, _compile_pr_key_pattern(key)) for key in sorted_keys]
 
     for idx, row in result.iterrows():
-        if str(row.get("Custom WBS Task", "")).startswith("⚠️") or str(
-            row.get("Customer/Project", "")
-        ).startswith("⚠️"):
+        if _has_warning_flag(row):
             continue
-
-        pr_val = str(row.get("PR #", ""))
-        for key, pattern in compiled_rules:
-            if pattern.search(pr_val):
-                result.at[idx, "Customer/Project"] = mappings[key]["Customer/Project"]
-                result.at[idx, "Custom WBS Task"] = mappings[key]["Custom WBS Task"]
-                break
+        matched_key = _find_matching_pr_key(str(row.get("PR #", "")), compiled_rules)
+        if matched_key is not None:
+            result.at[idx, "Customer/Project"] = mappings[matched_key]["Customer/Project"]
+            result.at[idx, "Custom WBS Task"] = mappings[matched_key]["Custom WBS Task"]
 
     return result
 
@@ -334,6 +363,118 @@ def extract_unmapped_pr_values(df: pd.DataFrame, mapping_keys: Iterable[str]) ->
     return sorted(values)
 
 
+def _make_issue(level: str, code: str, message: str, row_count: int) -> dict[str, Any]:
+    return {"level": level, "code": code, "message": message, "row_count": row_count}
+
+
+def _check_indivisible_splits(df: pd.DataFrame) -> dict[str, Any] | None:
+    if "Customer/Project" not in df.columns and "Custom WBS Task" not in df.columns:
+        return None
+    cp_flag = (
+        df["Customer/Project"].astype(str).str.startswith("⚠️")
+        if "Customer/Project" in df.columns
+        else pd.Series(False, index=df.index)
+    )
+    wbs_flag = (
+        df["Custom WBS Task"].astype(str).str.startswith("⚠️")
+        if "Custom WBS Task" in df.columns
+        else pd.Series(False, index=df.index)
+    )
+    flagged_count = int((cp_flag | wbs_flag).sum())
+    if flagged_count <= 0:
+        return None
+    return _make_issue(
+        "error",
+        "indivisible_split",
+        f"{flagged_count} row(s) require manual combo-PR split adjustment.",
+        flagged_count,
+    )
+
+
+def _check_zero_cost_rows(df: pd.DataFrame) -> dict[str, Any] | None:
+    if "Cost Price" not in df.columns:
+        return None
+    costs = pd.to_numeric(df["Cost Price"], errors="coerce").fillna(0.0)
+    zero_cost_count = int((costs <= 0.0).sum())
+    if zero_cost_count <= 0:
+        return None
+    return _make_issue(
+        "warning",
+        "zero_cost_rows",
+        f"{zero_cost_count} row(s) have a $0.00 (or negative) Cost Price.",
+        zero_cost_count,
+    )
+
+
+def _check_blank_mpns(df: pd.DataFrame) -> dict[str, Any] | None:
+    if "Manufacturer Part Number" not in df.columns:
+        return None
+    blank_mpn_count = int(
+        df["Manufacturer Part Number"].apply(lambda v: not _clean_key_str(v)).sum()
+    )
+    if blank_mpn_count <= 0:
+        return None
+    return _make_issue(
+        "warning",
+        "blank_mpn",
+        f"{blank_mpn_count} row(s) are missing a Manufacturer Part Number.",
+        blank_mpn_count,
+    )
+
+
+def _check_missing_po(df: pd.DataFrame, po_number: str) -> dict[str, Any] | None:
+    if "PO" not in df.columns or po_number.strip():
+        return None
+    blank_po_count = int(df["PO"].apply(lambda v: not _clean_key_str(v)).sum())
+    if blank_po_count <= 0:
+        return None
+    return _make_issue(
+        "warning",
+        "missing_po",
+        f"PO Number is blank on {blank_po_count} row(s) — add it in Step 1 if required.",
+        blank_po_count,
+    )
+
+
+def _check_unmapped_prs(
+    df: pd.DataFrame,
+    mappings: Mapping[str, Mapping[str, str]] | None,
+) -> dict[str, Any] | None:
+    if not mappings:
+        return None
+    unmapped_rows = find_unmapped_pr_rows(df, mappings.keys())
+    if unmapped_rows.empty:
+        return None
+    unmapped_vals = extract_unmapped_pr_values(df, mappings.keys())
+    sample = ", ".join(unmapped_vals[:4])
+    suffix = f" ({sample})" if sample else ""
+    return _make_issue(
+        "warning",
+        "unmapped_pr",
+        f"{len(unmapped_rows)} row(s) have unrecognized or blank PR # values{suffix}.",
+        len(unmapped_rows),
+    )
+
+
+def _check_duplicate_mpns(df: pd.DataFrame) -> dict[str, Any] | None:
+    if "Manufacturer Part Number" not in df.columns:
+        return None
+    clean_mpns = df["Manufacturer Part Number"].apply(_clean_key_str)
+    dup_counts = clean_mpns[clean_mpns != ""].value_counts()
+    dup_mpns = dup_counts[dup_counts > 1]
+    if dup_mpns.empty:
+        return None
+    return _make_issue(
+        "warning",
+        "duplicate_mpn",
+        (
+            f"{len(dup_mpns)} Manufacturer Part Number(s) appear on multiple rows "
+            "(e.g., differing unit price or PR #)."
+        ),
+        int(dup_mpns.sum()),
+    )
+
+
 def validate_export_dataframe(
     df: pd.DataFrame | None,
     *,
@@ -342,118 +483,17 @@ def validate_export_dataframe(
 ) -> list[dict[str, Any]]:
     """Run deterministic NetSuite pre-export sanity checks and return structured issues."""
     if df is None or df.empty:
-        return [
-            {
-                "level": "error",
-                "code": "empty_order",
-                "message": "Order contains no line items to export.",
-                "row_count": 0,
-            }
-        ]
+        return [_make_issue("error", "empty_order", "Order contains no line items to export.", 0)]
 
-    issues: list[dict[str, Any]] = []
-
-    # 1. Indivisible combo split flags
-    if "Customer/Project" in df.columns or "Custom WBS Task" in df.columns:
-        cp_flag = (
-            df["Customer/Project"].astype(str).str.startswith("⚠️")
-            if "Customer/Project" in df.columns
-            else pd.Series(False, index=df.index)
-        )
-        wbs_flag = (
-            df["Custom WBS Task"].astype(str).str.startswith("⚠️")
-            if "Custom WBS Task" in df.columns
-            else pd.Series(False, index=df.index)
-        )
-        flagged_count = int((cp_flag | wbs_flag).sum())
-        if flagged_count > 0:
-            issues.append(
-                {
-                    "level": "error",
-                    "code": "indivisible_split",
-                    "message": f"{flagged_count} row(s) require manual combo-PR split adjustment.",
-                    "row_count": flagged_count,
-                }
-            )
-
-    # 2. Zero or negative Cost Price rows
-    if "Cost Price" in df.columns:
-        costs = pd.to_numeric(df["Cost Price"], errors="coerce").fillna(0.0)
-        zero_cost_count = int((costs <= 0.0).sum())
-        if zero_cost_count > 0:
-            issues.append(
-                {
-                    "level": "warning",
-                    "code": "zero_cost_rows",
-                    "message": f"{zero_cost_count} row(s) have a $0.00 (or negative) Cost Price.",
-                    "row_count": zero_cost_count,
-                }
-            )
-
-    # 3. Blank Manufacturer Part Number
-    if "Manufacturer Part Number" in df.columns:
-        blank_mpn_count = int(
-            df["Manufacturer Part Number"].apply(lambda v: not _clean_key_str(v)).sum()
-        )
-        if blank_mpn_count > 0:
-            issues.append(
-                {
-                    "level": "warning",
-                    "code": "blank_mpn",
-                    "message": f"{blank_mpn_count} row(s) are missing a Manufacturer Part Number.",
-                    "row_count": blank_mpn_count,
-                }
-            )
-
-    # 4. Missing PO Number
-    if "PO" in df.columns:
-        blank_po_count = int(df["PO"].apply(lambda v: not _clean_key_str(v)).sum())
-        if not po_number.strip() and blank_po_count > 0:
-            issues.append(
-                {
-                    "level": "warning",
-                    "code": "missing_po",
-                    "message": f"PO Number is blank on {blank_po_count} row(s) — add it in Step 1 if required.",
-                    "row_count": blank_po_count,
-                }
-            )
-
-    # 5. Unmapped PR # values
-    if mappings:
-        unmapped_rows = find_unmapped_pr_rows(df, mappings.keys())
-        if not unmapped_rows.empty:
-            unmapped_vals = extract_unmapped_pr_values(df, mappings.keys())
-            sample = ", ".join(unmapped_vals[:4])
-            suffix = f" ({sample})" if sample else ""
-            issues.append(
-                {
-                    "level": "warning",
-                    "code": "unmapped_pr",
-                    "message": f"{len(unmapped_rows)} row(s) have unrecognized or blank PR # values{suffix}.",
-                    "row_count": len(unmapped_rows),
-                }
-            )
-
-    # 6. Duplicate non-blank MPNs (sanity check for unmerged lines)
-    if "Manufacturer Part Number" in df.columns:
-        clean_mpns = df["Manufacturer Part Number"].apply(_clean_key_str)
-        non_blank = clean_mpns[clean_mpns != ""]
-        dup_counts = non_blank.value_counts()
-        dup_mpns = dup_counts[dup_counts > 1]
-        if not dup_mpns.empty:
-            issues.append(
-                {
-                    "level": "warning",
-                    "code": "duplicate_mpn",
-                    "message": (
-                        f"{len(dup_mpns)} Manufacturer Part Number(s) appear on multiple rows "
-                        "(e.g., differing unit price or PR #)."
-                    ),
-                    "row_count": int(dup_mpns.sum()),
-                }
-            )
-
-    return issues
+    checks = (
+        _check_indivisible_splits(df),
+        _check_zero_cost_rows(df),
+        _check_blank_mpns(df),
+        _check_missing_po(df, po_number),
+        _check_unmapped_prs(df, mappings),
+        _check_duplicate_mpns(df),
+    )
+    return [issue for issue in checks if issue is not None]
 
 
 def sanitize_dataframe(df: pd.DataFrame | None) -> pd.DataFrame | None:

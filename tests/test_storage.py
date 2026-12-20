@@ -1,4 +1,4 @@
-"""Tests for GitHub persistence (timeout, 409 retry/merge, 500 cap, startup read fallback) and config TOML errors."""
+"""Tests for GitHub persistence (timeout, 409 retry/merge, 500 cap, startup read fallback) and config helpers."""
 
 from __future__ import annotations
 
@@ -10,14 +10,17 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from netsuite_po.config import SecretsSyntaxError, get_secret
+from netsuite_po.config import SecretsSyntaxError, get_secret, parse_combo_splits
 from netsuite_po.storage import (
     AUDIT_LOG_MAX_ENTRIES,
     GITHUB_API_TIMEOUT,
+    GitHubRepoConfig,
     load_pr_mappings,
+    load_pr_mappings_with_status,
     sync_audit_log_to_github,
     sync_pr_mappings_to_github,
 )
+from netsuite_po.ui_auth import verify_password
 
 
 def _encode_json_b64(obj: object) -> str:
@@ -41,16 +44,12 @@ def test_sync_audit_log_retries_on_409_uses_timeout_and_merges():
     put_resp_2 = MagicMock(status_code=200)
     put_resp_2.json.return_value = {"content": {"sha": "sha-3"}}
 
+    cfg = GitHubRepoConfig(repo="owner/repo", branch="data", token="ghp_test")
     with (
         patch("netsuite_po.storage.requests.get", side_effect=[get_resp_1, get_resp_2]) as mock_get,
         patch("netsuite_po.storage.requests.put", side_effect=[put_resp_1, put_resp_2]) as mock_put,
     ):
-        ok, err = sync_audit_log_to_github(
-            new_entry={"PO Number": "PO-NEW"},
-            repo="owner/repo",
-            branch="data",
-            token="ghp_test",
-        )
+        ok, err = sync_audit_log_to_github(new_entry={"PO Number": "PO-NEW"}, config=cfg)
 
     assert ok is True
     assert err is None
@@ -78,16 +77,12 @@ def test_sync_audit_log_enforces_500_entry_cap():
     put_resp = MagicMock(status_code=200)
     put_resp.json.return_value = {}
 
+    cfg = GitHubRepoConfig(repo="owner/repo", branch="main", token="ghp_test")
     with (
         patch("netsuite_po.storage.requests.get", return_value=get_resp),
         patch("netsuite_po.storage.requests.put", return_value=put_resp) as mock_put,
     ):
-        ok, err = sync_audit_log_to_github(
-            new_entry={"PO Number": "PO-LATEST"},
-            repo="owner/repo",
-            branch="main",
-            token="ghp_test",
-        )
+        ok, err = sync_audit_log_to_github(new_entry={"PO Number": "PO-LATEST"}, config=cfg)
 
     assert ok is True
     assert err is None
@@ -104,15 +99,14 @@ def test_sync_pr_mappings_retries_on_409_and_surfaces_http_errors():
     put_err = MagicMock(status_code=403)
     put_err.json.return_value = {"message": "Resource not accessible by personal access token"}
 
+    cfg = GitHubRepoConfig(repo="owner/repo", branch="data", token="ghp_test")
     with (
         patch("netsuite_po.storage.requests.get", return_value=get_resp),
         patch("netsuite_po.storage.requests.put", return_value=put_err),
     ):
         ok, err = sync_pr_mappings_to_github(
             mappings={"100": {"Customer/Project": "Acme", "Custom WBS Task": "100"}},
-            repo="owner/repo",
-            branch="data",
-            token="ghp_test",
+            config=cfg,
         )
 
     assert ok is False
@@ -129,15 +123,11 @@ def test_load_pr_mappings_reads_remote_first_then_falls_back_to_local(tmp_path: 
     remote_data = {"REMOTE-1": {"Customer/Project": "Remote Co", "Custom WBS Task": "R1"}}
     ok_resp = MagicMock(status_code=200)
     ok_resp.json.return_value = {"content": _encode_json_b64(remote_data)}
+    cfg = GitHubRepoConfig(repo="owner/data-repo", branch="data", token="ghp_test")
 
     # 1. Remote succeeds -> returns remote data
     with patch("netsuite_po.storage.requests.get", return_value=ok_resp) as mock_get:
-        loaded = load_pr_mappings(
-            local_path=local_file,
-            repo="owner/data-repo",
-            branch="data",
-            token="ghp_test",
-        )
+        loaded = load_pr_mappings(local_path=local_file, config=cfg)
     assert loaded == remote_data
     assert mock_get.call_args.kwargs["params"] == {"ref": "data"}
     assert mock_get.call_args.kwargs["timeout"] == 15
@@ -145,12 +135,7 @@ def test_load_pr_mappings_reads_remote_first_then_falls_back_to_local(tmp_path: 
     # 2. Remote returns 404 -> falls back to local file
     not_found_resp = MagicMock(status_code=404)
     with patch("netsuite_po.storage.requests.get", return_value=not_found_resp):
-        loaded_fallback = load_pr_mappings(
-            local_path=local_file,
-            repo="owner/data-repo",
-            branch="data",
-            token="ghp_test",
-        )
+        loaded_fallback = load_pr_mappings(local_path=local_file, config=cfg)
     assert loaded_fallback == local_data
 
 
@@ -170,22 +155,37 @@ def test_get_secret_surfaces_toml_decode_error_instead_of_swallowing():
 
 
 def test_load_pr_mappings_with_status_surfaces_remote_error(tmp_path: Path):
-    from netsuite_po.storage import load_pr_mappings_with_status
-
     local_file = tmp_path / "pr_mappings.json"
     local_data = {"100": {"Customer/Project": "Local Co", "Custom WBS Task": "L1"}}
     local_file.write_text(json.dumps(local_data), encoding="utf-8")
 
     err_resp = MagicMock(status_code=500)
     err_resp.json.return_value = {"message": "Internal Error"}
+    cfg = GitHubRepoConfig(repo="owner/data-repo", branch="data", token="ghp_test")
     with patch("netsuite_po.storage.requests.get", return_value=err_resp):
-        loaded, warning = load_pr_mappings_with_status(
-            local_path=local_file,
-            repo="owner/data-repo",
-            branch="data",
-            token="ghp_test",
-        )
+        loaded, warning = load_pr_mappings_with_status(local_path=local_file, config=cfg)
 
     assert loaded == local_data
     assert warning is not None
     assert "500" in warning
+
+
+def test_parse_combo_splits_handles_json_dict_list_and_invalid_entries():
+    raw_json = json.dumps(
+        [
+            {"patterns": ["100-1/2"], "targets": ["100-1", "100-2"]},
+            {"patterns": [], "targets": ["invalid"]},
+            "not-a-dict",
+        ]
+    )
+    rules = parse_combo_splits(raw_json)
+    assert len(rules) == 1
+    assert rules[0].patterns == ["100-1/2"]
+    assert rules[0].targets == ["100-1", "100-2"]
+    assert parse_combo_splits("{bad-json") == []
+    assert parse_combo_splits("") == []
+
+
+def test_verify_password_hmac():
+    assert verify_password("secret-123", "secret-123") is True
+    assert verify_password("wrong", "secret-123") is False

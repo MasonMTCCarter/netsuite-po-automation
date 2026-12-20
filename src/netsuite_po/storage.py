@@ -6,6 +6,7 @@ import base64
 import json
 import os
 from collections.abc import Callable
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -13,6 +14,21 @@ import requests
 
 GITHUB_API_TIMEOUT = 15
 AUDIT_LOG_MAX_ENTRIES = 500
+
+
+@dataclass(frozen=True)
+class GitHubRepoConfig:
+    """Connection parameters for GitHub Contents API persistence."""
+
+    repo: str
+    branch: str = "main"
+    token: str = ""
+    timeout: int = GITHUB_API_TIMEOUT
+    max_retries: int = 3
+
+    @property
+    def is_configured(self) -> bool:
+        return bool(self.repo and self.token)
 
 
 def _github_headers(token: str) -> dict[str, str]:
@@ -30,22 +46,39 @@ def _extract_github_error_message(response: Any) -> str:
         return getattr(response, "text", "Unknown error") or "Unknown error"
 
 
+def _decode_b64_json(content_b64: str | None) -> Any | None:
+    if not content_b64:
+        return None
+    try:
+        decoded = base64.b64decode(content_b64).decode("utf-8")
+        return json.loads(decoded)
+    except Exception:
+        return None
+
+
+def _read_local_json_dict(local_path: Path | str) -> dict[str, dict[str, str]]:
+    path = Path(local_path)
+    if not path.exists():
+        return {}
+    try:
+        local_data = json.loads(path.read_text(encoding="utf-8"))
+        return local_data if isinstance(local_data, dict) else {}
+    except Exception:
+        return {}
+
+
 def fetch_json_from_github(
-    repo: str,
-    branch: str,
+    config: GitHubRepoConfig,
     file_path: str,
-    token: str,
-    *,
-    timeout: int = GITHUB_API_TIMEOUT,
 ) -> tuple[Any | None, str | None]:
     """Fetch and decode a JSON file from GitHub Contents API with timeout."""
-    url = f"https://api.github.com/repos/{repo}/contents/{file_path}"
+    url = f"https://api.github.com/repos/{config.repo}/contents/{file_path}"
     try:
         res = requests.get(
             url,
-            headers=_github_headers(token),
-            params={"ref": branch},
-            timeout=timeout,
+            headers=_github_headers(config.token),
+            params={"ref": config.branch},
+            timeout=config.timeout,
         )
         if res.status_code == 200:
             data = res.json()
@@ -63,118 +96,99 @@ def fetch_json_from_github(
 
 
 def load_pr_mappings_with_status(
-    *,
     local_path: Path | str,
-    repo: str | None = None,
-    branch: str = "main",
-    token: str | None = None,
-    timeout: int = GITHUB_API_TIMEOUT,
+    config: GitHubRepoConfig | None = None,
 ) -> tuple[dict[str, dict[str, str]], str | None]:
     """Load PR mappings from GitHub first, returning any remote-sync warning on local fallback."""
     warning: str | None = None
-    if repo and token:
-        remote_data, err = fetch_json_from_github(
-            repo=repo,
-            branch=branch,
-            file_path="pr_mappings.json",
-            token=token,
-            timeout=timeout,
-        )
+    if config is not None and config.is_configured:
+        remote_data, err = fetch_json_from_github(config, "pr_mappings.json")
         if isinstance(remote_data, dict):
             return remote_data, None
         if err:
             warning = f"Could not load pr_mappings.json from GitHub ({err}); using local copy."
 
-    path = Path(local_path)
-    if path.exists():
-        try:
-            local_data = json.loads(path.read_text(encoding="utf-8"))
-            if isinstance(local_data, dict):
-                return local_data, warning
-        except Exception:
-            return {}, warning
-    return {}, warning
+    return _read_local_json_dict(local_path), warning
 
 
 def load_pr_mappings(
-    *,
     local_path: Path | str,
-    repo: str | None = None,
-    branch: str = "main",
-    token: str | None = None,
-    timeout: int = GITHUB_API_TIMEOUT,
+    config: GitHubRepoConfig | None = None,
 ) -> dict[str, dict[str, str]]:
     """Load PR mappings from GitHub data repo/branch first, falling back to local JSON."""
-    mappings, _warning = load_pr_mappings_with_status(
-        local_path=local_path,
-        repo=repo,
-        branch=branch,
-        token=token,
-        timeout=timeout,
-    )
+    mappings, _warning = load_pr_mappings_with_status(local_path=local_path, config=config)
     return mappings
 
 
-def github_put_json_with_retry(
-    repo: str,
+def _fetch_remote_state(
+    url: str,
+    headers: dict[str, str],
+    config: GitHubRepoConfig,
+) -> tuple[str | None, Any, str | None]:
+    """Fetch current SHA and decoded JSON object from GitHub; returns (sha, obj, error)."""
+    get_res = requests.get(
+        url,
+        headers=headers,
+        params={"ref": config.branch},
+        timeout=config.timeout,
+    )
+    if get_res.status_code == 200:
+        data = get_res.json()
+        return data.get("sha"), _decode_b64_json(data.get("content")), None
+    if get_res.status_code == 404:
+        return None, None, None
+    msg = _extract_github_error_message(get_res)
+    return None, None, f"GitHub API Error ({get_res.status_code}): {msg}"
+
+
+def _build_put_payload(
+    updated_obj: Any,
+    commit_message: str,
     branch: str,
+    sha: str | None,
+) -> dict[str, Any]:
+    content_str = json.dumps(updated_obj, indent=4)
+    new_content_b64 = base64.b64encode(content_str.encode("utf-8")).decode("utf-8")
+    payload: dict[str, Any] = {
+        "message": commit_message,
+        "content": new_content_b64,
+        "branch": branch,
+    }
+    if sha:
+        payload["sha"] = sha
+    return payload
+
+
+def github_put_json_with_retry(
+    config: GitHubRepoConfig,
     file_path: str,
-    token: str,
     build_content_fn: Callable[[Any], Any],
     commit_message: str,
-    *,
-    max_retries: int = 3,
-    timeout: int = GITHUB_API_TIMEOUT,
 ) -> tuple[bool, str | None]:
     """Fetch-modify-PUT a JSON file via GitHub Contents API with 409 Conflict retry."""
-    url = f"https://api.github.com/repos/{repo}/contents/{file_path}"
-    headers = _github_headers(token)
-
+    url = f"https://api.github.com/repos/{config.repo}/contents/{file_path}"
+    headers = _github_headers(config.token)
     last_error: str | None = None
-    for attempt in range(max_retries):
+
+    for attempt in range(config.max_retries):
         try:
-            sha: str | None = None
-            existing_obj: Any = None
+            sha, existing_obj, fetch_err = _fetch_remote_state(url, headers, config)
+            if fetch_err is not None:
+                return False, fetch_err
 
-            get_res = requests.get(
-                url,
-                headers=headers,
-                params={"ref": branch},
-                timeout=timeout,
+            payload = _build_put_payload(
+                build_content_fn(existing_obj),
+                commit_message,
+                config.branch,
+                sha,
             )
-            if get_res.status_code == 200:
-                data = get_res.json()
-                sha = data.get("sha")
-                content_b64 = data.get("content")
-                if content_b64:
-                    try:
-                        decoded = base64.b64decode(content_b64).decode("utf-8")
-                        existing_obj = json.loads(decoded)
-                    except Exception:
-                        existing_obj = None
-            elif get_res.status_code != 404:
-                msg = _extract_github_error_message(get_res)
-                return False, f"GitHub API Error ({get_res.status_code}): {msg}"
-
-            updated_obj = build_content_fn(existing_obj)
-            content_str = json.dumps(updated_obj, indent=4)
-            new_content_b64 = base64.b64encode(content_str.encode("utf-8")).decode("utf-8")
-
-            payload: dict[str, Any] = {
-                "message": commit_message,
-                "content": new_content_b64,
-                "branch": branch,
-            }
-            if sha:
-                payload["sha"] = sha
-
-            put_res = requests.put(url, headers=headers, json=payload, timeout=timeout)
+            put_res = requests.put(url, headers=headers, json=payload, timeout=config.timeout)
             if put_res.status_code in (200, 201):
                 return True, None
 
             msg = _extract_github_error_message(put_res)
             last_error = f"GitHub API Error ({put_res.status_code}): {msg}"
-            if put_res.status_code == 409 and attempt < max_retries - 1:
+            if put_res.status_code == 409 and attempt < config.max_retries - 1:
                 continue
             return False, last_error
         except Exception as exc:
@@ -185,24 +199,16 @@ def github_put_json_with_retry(
 
 def sync_pr_mappings_to_github(
     mappings: dict[str, dict[str, str]],
-    repo: str,
-    branch: str,
-    token: str,
+    config: GitHubRepoConfig,
     *,
     file_path: str = "pr_mappings.json",
-    max_retries: int = 3,
-    timeout: int = GITHUB_API_TIMEOUT,
 ) -> tuple[bool, str | None]:
     """Persist pr_mappings.json to GitHub with timeout and 409 retry."""
     return github_put_json_with_retry(
-        repo=repo,
-        branch=branch,
+        config=config,
         file_path=file_path,
-        token=token,
         build_content_fn=lambda _existing: mappings,
         commit_message="Update pr_mappings.json via NetSuite App UI",
-        max_retries=max_retries,
-        timeout=timeout,
     )
 
 
@@ -210,9 +216,7 @@ def save_pr_mappings(
     mappings: dict[str, dict[str, str]],
     *,
     local_path: Path | str,
-    repo: str | None = None,
-    branch: str = "main",
-    token: str | None = None,
+    config: GitHubRepoConfig | None = None,
 ) -> tuple[bool, str | None]:
     """Write pr_mappings.json locally (best-effort) and sync to GitHub if configured."""
     try:
@@ -224,27 +228,18 @@ def save_pr_mappings(
     except Exception:
         pass
 
-    if not token or not repo:
+    if config is None or not config.is_configured:
         return True, None
 
-    return sync_pr_mappings_to_github(
-        mappings=mappings,
-        repo=repo,
-        branch=branch,
-        token=token,
-    )
+    return sync_pr_mappings_to_github(mappings=mappings, config=config)
 
 
 def sync_audit_log_to_github(
     new_entry: dict[str, Any],
-    repo: str,
-    branch: str,
-    token: str,
+    config: GitHubRepoConfig,
     *,
     file_path: str = "audit_log.json",
     max_entries: int = AUDIT_LOG_MAX_ENTRIES,
-    max_retries: int = 3,
-    timeout: int = GITHUB_API_TIMEOUT,
 ) -> tuple[bool, str | None]:
     """Prepend an entry to audit_log.json on GitHub, capped at max_entries, with 409 retry."""
 
@@ -254,12 +249,8 @@ def sync_audit_log_to_github(
         return current_log[:max_entries]
 
     return github_put_json_with_retry(
-        repo=repo,
-        branch=branch,
+        config=config,
         file_path=file_path,
-        token=token,
         build_content_fn=_build_log,
         commit_message="Audit Log Entry: Processed order via NetSuite App",
-        max_retries=max_retries,
-        timeout=timeout,
     )

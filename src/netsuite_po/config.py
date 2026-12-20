@@ -1,8 +1,7 @@
-"""Application settings, Streamlit Secrets loading, and password authentication."""
+"""Application settings, Streamlit Secrets loading, and combo-split parsing."""
 
 from __future__ import annotations
 
-import hmac
 import json
 import tomllib
 from dataclasses import dataclass, field
@@ -12,6 +11,18 @@ from typing import Any
 from pydantic import ValidationError
 
 from netsuite_po.schemas import ComboSplitRule
+from netsuite_po.storage import GitHubRepoConfig
+from netsuite_po.ui_auth import require_authentication
+
+__all__ = [
+    "AppSettings",
+    "SecretsSyntaxError",
+    "get_secret",
+    "load_combo_splits",
+    "load_settings",
+    "parse_combo_splits",
+    "require_authentication",
+]
 
 
 class SecretsSyntaxError(RuntimeError):
@@ -22,7 +33,7 @@ def _is_toml_decode_error(exc: Exception) -> bool:
     if isinstance(exc, tomllib.TOMLDecodeError):
         return True
     name = type(exc).__name__.lower()
-    return "tomldecodeerror" in name or "toml" in name and "decode" in name
+    return "tomldecodeerror" in name or ("toml" in name and "decode" in name)
 
 
 def _is_missing_secret_error(exc: Exception) -> bool:
@@ -50,8 +61,8 @@ def get_secret(key: str, default: Any = None, *, secrets_source: Any | None = No
         raise
 
 
-def parse_combo_splits(raw_config: Any) -> list[ComboSplitRule]:
-    """Normalize combo-split configuration from JSON string, list, or dict."""
+def _normalize_combo_entries(raw_config: Any) -> list[Any]:
+    """Coerce raw combo-split input (JSON string, dict, rule, or list) into a list of entries."""
     if not raw_config:
         return []
 
@@ -65,24 +76,29 @@ def parse_combo_splits(raw_config: Any) -> list[ComboSplitRule]:
         except json.JSONDecodeError:
             return []
 
-    if isinstance(parsed, ComboSplitRule):
+    if isinstance(parsed, (ComboSplitRule, dict)):
         return [parsed]
-    if isinstance(parsed, dict):
-        parsed = [parsed]
-    if not isinstance(parsed, list):
-        return []
+    return parsed if isinstance(parsed, list) else []
 
+
+def _parse_single_combo_entry(entry: Any) -> ComboSplitRule | None:
+    if isinstance(entry, ComboSplitRule):
+        return entry
+    if not isinstance(entry, dict):
+        return None
+    try:
+        return ComboSplitRule.model_validate(entry)
+    except ValidationError:
+        return None
+
+
+def parse_combo_splits(raw_config: Any) -> list[ComboSplitRule]:
+    """Normalize combo-split configuration from JSON string, list, or dict."""
     rules: list[ComboSplitRule] = []
-    for entry in parsed:
-        if isinstance(entry, ComboSplitRule):
-            rules.append(entry)
-            continue
-        if not isinstance(entry, dict):
-            continue
-        try:
-            rules.append(ComboSplitRule.model_validate(entry))
-        except ValidationError:
-            continue
+    for entry in _normalize_combo_entries(raw_config):
+        parsed = _parse_single_combo_entry(entry)
+        if parsed is not None:
+            rules.append(parsed)
     return rules
 
 
@@ -95,15 +111,16 @@ def load_combo_splits(
     if rules:
         return rules
 
-    if local_path is not None:
-        path = Path(local_path)
-        if path.exists():
-            try:
-                data = json.loads(path.read_text(encoding="utf-8"))
-                return parse_combo_splits(data)
-            except Exception:
-                return []
-    return []
+    if local_path is None:
+        return []
+    path = Path(local_path)
+    if not path.exists():
+        return []
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        return parse_combo_splits(data)
+    except Exception:
+        return []
 
 
 def _clean_optional_str(value: Any) -> str | None:
@@ -134,6 +151,16 @@ class AppSettings:
     @property
     def effective_data_branch(self) -> str:
         return self.github_data_branch or self.github_branch or "main"
+
+    @property
+    def github_config(self) -> GitHubRepoConfig | None:
+        if not self.effective_data_repo or not self.github_token:
+            return None
+        return GitHubRepoConfig(
+            repo=self.effective_data_repo,
+            branch=self.effective_data_branch,
+            token=self.github_token,
+        )
 
 
 def load_settings(
@@ -172,78 +199,3 @@ def load_settings(
         or "",
         combo_splits=load_combo_splits(raw_combo, local_path=combo_splits_path),
     )
-
-
-def require_authentication(
-    app_password: str | None,
-    *,
-    logo_path: Path | str | None = None,
-) -> None:
-    """Gate access behind APP_PASSWORD using hmac.compare_digest; no-op if unset."""
-    if not app_password or not str(app_password).strip():
-        return
-
-    import base64
-
-    import streamlit as st
-
-    if st.session_state.get("authenticated", False):
-        return
-
-    logo_html = ""
-    if logo_path is not None:
-        path = Path(logo_path)
-        if path.exists():
-            encoded = base64.b64encode(path.read_bytes()).decode("utf-8")
-            logo_html = (
-                f'<div style="display:flex;justify-content:center;margin-bottom:14px;">'
-                f'<img src="data:image/png;base64,{encoded}" alt="Company Logo" '
-                f'style="height:54px;width:auto;object-fit:contain;" /></div>'
-            )
-
-    st.markdown(
-        """
-        <style>
-            .stApp {
-                background: radial-gradient(circle at top right, #e2ecf5 0%, #eef3f7 55%, #f6f9fb 100%) !important;
-            }
-            .po-login-stripe {
-                height: 4px;
-                border-radius: 8px 8px 0 0;
-                background: linear-gradient(90deg, #1d4ed8 0%, #1d4ed8 46%, #c89b3c 50%, #b91c1c 54%, #b91c1c 100%);
-                margin: -16px -16px 18px -16px;
-            }
-        </style>
-        """,
-        unsafe_allow_html=True,
-    )
-
-    _, center_col, _ = st.columns([1, 1.35, 1])
-    with center_col:
-        st.write("")
-        st.write("")
-        with st.container(border=True):
-            st.markdown(
-                '<div class="po-login-stripe"></div>'
-                f"{logo_html}"
-                '<div style="text-align:center;font-size:1.75rem;line-height:1.25;'
-                'margin:0 0 6px 0;font-weight:800;color:#141a21;letter-spacing:-0.02em;">'
-                "NetSuite PO Import Generator"
-                "</div>"
-                '<p style="text-align:center;margin:0 0 16px 0;font-size:13.5px;color:#526273;">'
-                "Enter your team password to access the procurement import workspace."
-                "</p>",
-                unsafe_allow_html=True,
-            )
-            with st.form("app_auth_form", border=False):
-                entered_pw = st.text_input("Application Password", type="password")
-                submitted = st.form_submit_button("Sign In", type="primary", width="stretch")
-
-            if submitted:
-                if hmac.compare_digest(entered_pw, str(app_password)):
-                    st.session_state.authenticated = True
-                    st.rerun()
-                else:
-                    st.error("Incorrect password. Please try again.")
-
-    st.stop()

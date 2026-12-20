@@ -75,94 +75,41 @@ def test_consolidate_before_split_merges_split_shipments_of_combo_pr():
     assert out_df["Custom WBS Task"].tolist() == ["100-1 Fab", "100-2 Install"]
 
 
+def _consolidate_row(
+    line_item: str,
+    mpn: str,
+    pr: str,
+    qty: float,
+    cost: float,
+) -> dict[str, object]:
+    return {
+        "Line Item": line_item,
+        "Manufacturer Part Number": mpn,
+        "PR #": pr,
+        "Qty": qty,
+        "Cost Price": cost,
+        "Amount": qty * cost,
+    }
+
+
 def test_consolidate_does_not_merge_blank_keys_or_mismatched_price_or_pr():
     df = pd.DataFrame(
         [
             # Blank Line Item -> must NOT merge
-            {
-                "Line Item": "",
-                "Manufacturer Part Number": "MPN-1",
-                "PR #": "100-1",
-                "Qty": 2.0,
-                "Cost Price": 10.0,
-                "Amount": 20.0,
-            },
-            {
-                "Line Item": "",
-                "Manufacturer Part Number": "MPN-1",
-                "PR #": "100-1",
-                "Qty": 3.0,
-                "Cost Price": 10.0,
-                "Amount": 30.0,
-            },
+            _consolidate_row("", "MPN-1", "100-1", 2.0, 10.0),
+            _consolidate_row("", "MPN-1", "100-1", 3.0, 10.0),
             # Blank MPN -> must NOT merge
-            {
-                "Line Item": "2",
-                "Manufacturer Part Number": "",
-                "PR #": "100-1",
-                "Qty": 1.0,
-                "Cost Price": 5.0,
-                "Amount": 5.0,
-            },
-            {
-                "Line Item": "2",
-                "Manufacturer Part Number": "",
-                "PR #": "100-1",
-                "Qty": 1.0,
-                "Cost Price": 5.0,
-                "Amount": 5.0,
-            },
+            _consolidate_row("2", "", "100-1", 1.0, 5.0),
+            _consolidate_row("2", "", "100-1", 1.0, 5.0),
             # Different Cost Price -> must NOT merge
-            {
-                "Line Item": "3",
-                "Manufacturer Part Number": "MPN-3",
-                "PR #": "100-1",
-                "Qty": 1.0,
-                "Cost Price": 10.0,
-                "Amount": 10.0,
-            },
-            {
-                "Line Item": "3",
-                "Manufacturer Part Number": "MPN-3",
-                "PR #": "100-1",
-                "Qty": 1.0,
-                "Cost Price": 12.0,
-                "Amount": 12.0,
-            },
+            _consolidate_row("3", "MPN-3", "100-1", 1.0, 10.0),
+            _consolidate_row("3", "MPN-3", "100-1", 1.0, 12.0),
             # Different PR # -> must NOT merge
-            {
-                "Line Item": "4",
-                "Manufacturer Part Number": "MPN-4",
-                "PR #": "100-1",
-                "Qty": 2.0,
-                "Cost Price": 8.0,
-                "Amount": 16.0,
-            },
-            {
-                "Line Item": "4",
-                "Manufacturer Part Number": "MPN-4",
-                "PR #": "200-2",
-                "Qty": 2.0,
-                "Cost Price": 8.0,
-                "Amount": 16.0,
-            },
+            _consolidate_row("4", "MPN-4", "100-1", 2.0, 8.0),
+            _consolidate_row("4", "MPN-4", "200-2", 2.0, 8.0),
             # Matching Line Item, MPN, Cost Price, and PR # -> MUST merge
-            {
-                "Line Item": "5",
-                "Manufacturer Part Number": "MPN-5",
-                "PR #": "100-1",
-                "Qty": 2.0,
-                "Cost Price": 7.5,
-                "Amount": 15.0,
-            },
-            {
-                "Line Item": "5",
-                "Manufacturer Part Number": "MPN-5",
-                "PR #": "100-1",
-                "Qty": 3.0,
-                "Cost Price": 7.5,
-                "Amount": 22.5,
-            },
+            _consolidate_row("5", "MPN-5", "100-1", 2.0, 7.5),
+            _consolidate_row("5", "MPN-5", "100-1", 3.0, 7.5),
         ]
     )
 
