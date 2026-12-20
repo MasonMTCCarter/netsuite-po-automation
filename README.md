@@ -11,6 +11,17 @@ A modular Streamlit application that extracts purchase order line items and ship
 - **Hardened Export & Persistence:** Neutralizes spreadsheet formula injection (`=`, `+`, `-`, `@`) on CSV export, sanitizes download filenames, supports optional HMAC-protected password gating (`APP_PASSWORD`), and optionally syncs `pr_mappings.json` and `audit_log.json` to GitHub via the Contents API (15s timeout, 409 conflict retry/merge, 500-entry cap, and local fallback).
 - **Themeable UI:** Includes Light, Dark, and Holiday themes plus optional drop-in branding (`logo.png` in the project root).
 
+## Sample NetSuite CSV Output
+
+Each export drops the internal `Confidence Score` review column, neutralizes spreadsheet formula prefixes (`=`, `+`, `-`, `@`), and produces a NetSuite-ready CSV (`<PO>_NetSuite_Import.csv`). The `Expected Date` column is included automatically when set in Step 1.
+
+```csv
+Line Item,Customer/Project,Custom WBS Task,PO,PR #,Manufacturer Part Number,Item Description,Qty,Cost Price,Amount,Expected Date
+1,Acme Corp : Building A Retrofit,100-1 Fabrication,PO1001,100-1,PN-4420-A,Stainless Steel Mounting Bracket,10,14.50,145.00,2027-01-15
+2A,Acme Corp : Building A Retrofit,100-1 Fabrication,PO1001,100-1,PN-8810-B,24V Industrial Relay Module,4,32.00,128.00,2027-01-15
+2B,Globex Industries : Warehouse Upgrade,200-2 Installation,PO1001,200-2,PN-8810-B,24V Industrial Relay Module,4,32.00,128.00,2027-01-15
+```
+
 ## Project Structure
 
 ```text
