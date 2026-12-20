@@ -2,6 +2,20 @@
 
 A modular Streamlit application that extracts purchase order line items and shipping costs from vendor quotes, invoices, spreadsheets, or pasted text using the `google-genai` SDK, maps PR numbers to NetSuite Customer/Project and WBS Task values, runs pre-export validation checks, and exports sanitized NetSuite-ready CSV files.
 
+## Screenshots
+
+### Order Ingestion & Theme Switcher (Dark Mode)
+
+![NetSuite PO Import Generator dark mode UI showing Step 1 PO Details and Step 2 Order Source](docs/screenshots/streamlit-ui-hero-dark-1080p.png)
+
+### Configuration, Special Instructions & PR Mappings (Light Mode)
+
+![NetSuite PO Import Generator light mode UI showing Configuration & Settings with Special Instructions and Manage Mappings tabs](docs/screenshots/streamlit-ui-config-light-1080p.png)
+
+### AI Quick Edits, Interactive Review & CSV Export
+
+![NetSuite PO Import Generator Step 3 review grid showing AI Quick Edits, confidence scores, CSV download, and Session Audit Log](docs/screenshots/streamlit-ui-review-export-1080p.png)
+
 ## Key Features
 
 - **Multi-Format Ingestion:** Supports PDF, PNG, JPG/JPEG, CSV, XLSX, XLS, and legacy HTML-masked `.xls` vendor exports (10 MB upload limit), as well as raw pasted text.
@@ -30,6 +44,7 @@ pyproject.toml                  # Package metadata, runtime/dev dependencies, Ru
 requirements.txt                # Streamlit Community Cloud dependency list
 pr_mappings.example.json        # Example PR -> NetSuite Customer/Project & WBS Task mappings
 combo_splits.example.json       # Example combo PR split rules
+docs/screenshots/               # UI screenshots embedded in README.md
 .streamlit/
 └── config.toml                 # Default Streamlit theme configuration
 src/netsuite_po/
