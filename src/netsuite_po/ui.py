@@ -89,7 +89,7 @@ PUBLIC_REPO_URL = "https://github.com/MasonMTCCarter/netsuite-po-automation"
 
 def _render_toolbar() -> None:
     """Render top quick-guide popover and public GitHub repository link."""
-    col_guide, col_repo, _ = st.columns([1.4, 1.5, 7.1], vertical_alignment="center")
+    col_guide, col_repo, _ = st.columns([1.9, 2.0, 6.1], vertical_alignment="center")
     with col_guide:
         with st.popover("❓ Quick Guide", width="stretch"):
             st.markdown(
