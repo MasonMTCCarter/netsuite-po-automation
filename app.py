@@ -37,6 +37,10 @@ from netsuite_po.parsers import (  # noqa: E402
     parse_uploaded_file,
 )
 from netsuite_po.rate_limit import DailyRateLimiter, check_and_consume_quota  # noqa: E402
+from netsuite_po.sample_data import (  # noqa: E402
+    SAMPLE_CACHE_MODEL_ID,
+    match_sample_order_cache,
+)
 from netsuite_po.schemas import AuditEntry  # noqa: E402
 from netsuite_po.storage import load_pr_mappings_with_status, sync_audit_log_to_github  # noqa: E402
 from netsuite_po.transforms import process_order_dataframe  # noqa: E402
@@ -160,32 +164,45 @@ def _execute_order_extraction(
     if parsed_input is None:
         return
 
-    allowed, limit_msg = check_and_consume_quota(
-        st.session_state,
-        daily_limiter,
-        action="extract",
-    )
-    if not allowed:
-        st.warning(f"⏳ {limit_msg}")
-        return
-
-    prompt = build_extraction_prompt(
-        po_number=request.po_number,
-        custom_instructions=request.custom_instructions,
-        company_name=settings.company_name,
-    )
-    with st.spinner(
-        "⏳ Extracting line items and applying PR/WBS rules (typically 10–25 seconds)..."
-    ):
-        order_output, model_used, raw_output = gemini_client.extract_order(
-            prompt,
-            text_content=parsed_input.text_content,
-            file_bytes=parsed_input.file_bytes,
-            mime_type=parsed_input.mime_type,
+    cached_sample = (
+        match_sample_order_cache(
+            parsed_input.text_content,
+            custom_instructions=request.custom_instructions,
+            po_number=request.po_number,
         )
+        if parsed_input.file_bytes is None
+        else None
+    )
+    if cached_sample is not None:
+        order_output, model_used, raw_output = cached_sample
+        st.session_state.fallback_notes = []
+    else:
+        allowed, limit_msg = check_and_consume_quota(
+            st.session_state,
+            daily_limiter,
+            action="extract",
+        )
+        if not allowed:
+            st.warning(f"⏳ {limit_msg}")
+            return
+
+        prompt = build_extraction_prompt(
+            po_number=request.po_number,
+            custom_instructions=request.custom_instructions,
+            company_name=settings.company_name,
+        )
+        with st.spinner(
+            "⏳ Extracting line items and applying PR/WBS rules (typically 10–25 seconds)..."
+        ):
+            order_output, model_used, raw_output = gemini_client.extract_order(
+                prompt,
+                text_content=parsed_input.text_content,
+                file_bytes=parsed_input.file_bytes,
+                mime_type=parsed_input.mime_type,
+            )
+        st.session_state.fallback_notes = list(gemini_client.last_fallback_notes)
 
     st.session_state.raw_ai_output = raw_output
-    st.session_state.fallback_notes = list(gemini_client.last_fallback_notes)
     raw_df = pd.DataFrame([item.model_dump(by_alias=True) for item in order_output.items])
     if raw_df.empty:
         st.warning("⚠️ No valid order items could be found in this document.")
@@ -225,9 +242,12 @@ def _execute_order_extraction(
     with stepper_slot:
         render_progress_stepper(has_order_input=True, has_results=True)
 
-    st.toast("Order successfully processed!", icon="✅")
-    if model_used != DEFAULT_MODEL_CHAIN[0]:
-        st.toast(f"Notice: A backup AI model ({model_used}) was used.", icon="⚠️")
+    if model_used == SAMPLE_CACHE_MODEL_ID:
+        st.toast("Sample order processed from cache (0 AI tokens used).", icon="⚡")
+    else:
+        st.toast("Order successfully processed!", icon="✅")
+        if model_used != DEFAULT_MODEL_CHAIN[0]:
+            st.toast(f"Notice: A backup AI model ({model_used}) was used.", icon="⚠️")
 
 
 def _handle_process_order(

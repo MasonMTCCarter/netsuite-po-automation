@@ -21,6 +21,7 @@ from netsuite_po.sample_data import (
     SAMPLE_PO_NUMBER,
     SAMPLE_QUICK_EDITS,
     get_sample_expected_date,
+    match_sample_quick_edit_cache,
 )
 from netsuite_po.storage import save_pr_mappings
 from netsuite_po.styles import (
@@ -498,7 +499,16 @@ def _execute_quick_edit(
     gemini_client: GeminiClient,
     daily_limiter: DailyRateLimiter | None,
 ) -> None:
-    """Check quota, invoke Gemini quick-edit parser, and apply the table edit."""
+    """Check quota, invoke Gemini quick-edit parser (or sample cache), and apply the table edit."""
+    cached_edit = match_sample_quick_edit_cache(edit_prompt, list(synced_df.columns))
+    if cached_edit is not None:
+        cmd, _model_used = cached_edit
+        updated_df = apply_quick_edit(synced_df, cmd, st.session_state.pr_mappings)
+        st.session_state.processed_df = updated_df
+        st.session_state.editor_version = st.session_state.get("editor_version", 0) + 1
+        st.rerun(scope="fragment")
+        return
+
     allowed, limit_msg = check_and_consume_quota(
         st.session_state,
         daily_limiter,
