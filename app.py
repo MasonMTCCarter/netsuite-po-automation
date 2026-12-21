@@ -115,6 +115,11 @@ def init_session_state(settings: AppSettings) -> None:
         if key not in st.session_state:
             st.session_state[key] = val
 
+    if st.session_state.pop("_reset_order_inputs", False):
+        st.session_state["po_number_input"] = ""
+        st.session_state["expected_date_input"] = None
+        st.session_state["order_text_input"] = ""
+
     if "pr_mappings" not in st.session_state:
         mappings, load_warning = load_pr_mappings_with_status(
             local_path=MAPPINGS_FILE,
@@ -158,6 +163,7 @@ def _execute_order_extraction(
     gemini_client: GeminiClient,
     settings: AppSettings,
     stepper_slot: Any,
+    banner_slot: Any,
     daily_limiter: DailyRateLimiter,
 ) -> None:
     parsed_input = _parse_order_source(request)
@@ -241,6 +247,7 @@ def _execute_order_extraction(
 
     with stepper_slot:
         render_progress_stepper(has_order_input=True, has_results=True)
+    banner_slot.empty()
 
     if model_used == SAMPLE_CACHE_MODEL_ID:
         st.toast("Sample order processed from cache (0 AI tokens used).", icon="⚡")
@@ -255,11 +262,19 @@ def _handle_process_order(
     gemini_client: GeminiClient,
     settings: AppSettings,
     stepper_slot: Any,
+    banner_slot: Any,
     daily_limiter: DailyRateLimiter,
 ) -> None:
     clear_results()
     try:
-        _execute_order_extraction(request, gemini_client, settings, stepper_slot, daily_limiter)
+        _execute_order_extraction(
+            request,
+            gemini_client,
+            settings,
+            stepper_slot,
+            banner_slot,
+            daily_limiter,
+        )
     except FileParseError as exc:
         st.error(f"⚠️ {exc}")
     except ValidationError as exc:
@@ -298,7 +313,9 @@ def main() -> None:
 
     init_session_state(settings)
     render_theme_and_header(LOGO_FILE)
-    render_demo_banner()
+    banner_slot = st.empty()
+    with banner_slot:
+        render_demo_banner()
 
     if st.session_state.get("mappings_load_warning"):
         st.warning(f"⚠️ {st.session_state.mappings_load_warning}")
@@ -345,6 +362,7 @@ def main() -> None:
             gemini_client,
             settings,
             stepper_slot,
+            banner_slot,
             daily_limiter,
         )
 

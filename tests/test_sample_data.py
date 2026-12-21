@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pandas as pd
 
+from netsuite_po.parsers import parse_text_input
 from netsuite_po.sample_data import (
     SAMPLE_CACHE_MODEL_ID,
     SAMPLE_ORDER_QUOTE,
@@ -25,13 +26,16 @@ ROOT_DIR = Path(__file__).resolve().parent.parent
 
 
 def test_sample_order_cache_hits_and_matches_pipeline_expectations() -> None:
-    hit = match_sample_order_cache(SAMPLE_ORDER_QUOTE, po_number=SAMPLE_PO_NUMBER)
+    parsed = parse_text_input(SAMPLE_ORDER_QUOTE)
+    hit = match_sample_order_cache(parsed.text_content, po_number=SAMPLE_PO_NUMBER)
     assert hit is not None
+    assert match_sample_order_cache(SAMPLE_ORDER_QUOTE, po_number=SAMPLE_PO_NUMBER) is not None
 
     order_output, model_used, raw_output = hit
     assert model_used == SAMPLE_CACHE_MODEL_ID
     assert order_output.shipping_cost == 145.0
     assert raw_output["shipping_cost"] == 145.0
+    assert any(item.confidence_score < 0.8 for item in order_output.items)
 
     mappings = json.loads((ROOT_DIR / "pr_mappings.example.json").read_text(encoding="utf-8"))
     combo_rules = json.loads((ROOT_DIR / "combo_splits.example.json").read_text(encoding="utf-8"))

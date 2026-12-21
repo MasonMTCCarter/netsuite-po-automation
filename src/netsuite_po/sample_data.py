@@ -77,7 +77,10 @@ def get_sample_expected_date() -> date:
 
 
 def _normalize_text(value: str) -> str:
-    return "\n".join(line.rstrip() for line in value.strip().splitlines())
+    text = value.strip()
+    if text.startswith("Order Info:"):
+        text = text[len("Order Info:") :].strip()
+    return "\n".join(line.rstrip() for line in text.splitlines())
 
 
 def match_sample_order_cache(
@@ -160,7 +163,7 @@ def match_sample_order_cache(
                 qty=2.0,
                 cost_price=65.00,
                 amount=130.00,
-                confidence_score=0.95,
+                confidence_score=0.72,
             ),
         ],
     )

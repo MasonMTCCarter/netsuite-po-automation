@@ -84,16 +84,23 @@ def get_base64_image(image_path: str) -> str:
     return ""
 
 
+PUBLIC_REPO_URL = "https://github.com/MasonMTCCarter/netsuite-po-automation"
+
+
 def _render_toolbar() -> None:
-    """Render top quick-guide popover."""
-    with st.popover("❓ Quick Guide"):
-        st.markdown(
-            """
+    """Render top quick-guide popover and public GitHub repository link."""
+    col_guide, col_repo, _ = st.columns([1.4, 1.5, 7.1], vertical_alignment="center")
+    with col_guide:
+        with st.popover("❓ Quick Guide", width="stretch"):
+            st.markdown(
+                """
 1. Enter a **PO Number** and **Expected Date** in Step 1 (or click **📄 Load Sample Quote** in Step 2).
 2. Upload a **PDF, Image, Excel, or CSV** or paste raw order text in Step 2.
 3. Click **Process Order & Generate CSV**, review any pre-export checks, and download.
 """
-        )
+            )
+    with col_repo:
+        st.link_button("💻 GitHub Repo", PUBLIC_REPO_URL, width="stretch")
 
 
 def render_theme_and_header(logo_path: Path) -> None:
@@ -116,9 +123,10 @@ def render_demo_banner() -> None:
 
 
 def render_footer() -> None:
-    """Render subtle attribution footer at the bottom of the app."""
+    """Render subtle attribution footer with GitHub link at the bottom of the app."""
     st.caption(
-        "NetSuite PO Import Generator · Built by Mason Carter · "
+        f"NetSuite PO Import Generator · Built by Mason Carter · "
+        f"[GitHub Repository]({PUBLIC_REPO_URL}) · "
         "Public Interactive Demo (ephemeral session — no uploaded files are stored)"
     )
 
@@ -369,7 +377,7 @@ def render_step2_order_input(on_clear: Callable[[], None]) -> tuple[str, Any, st
         else:
             text_input = st.text_area(
                 "Paste order details here:",
-                height=180,
+                height=140,
                 placeholder="Paste raw order text or copy-pasted invoice content here...",
                 key="order_text_input",
                 on_change=on_clear,
@@ -559,7 +567,10 @@ def _render_quick_edit_card(
 
         chosen_prompt = edit_prompt.strip() if submit_edit and edit_prompt else ""
 
-        example_cols = st.columns([1.2] + [2.2] * len(SAMPLE_QUICK_EDITS))
+        example_cols = st.columns(
+            [1.2] + [2.2] * len(SAMPLE_QUICK_EDITS),
+            vertical_alignment="center",
+        )
         with example_cols[0]:
             st.caption("Try an example:")
         for idx, (label, sample_prompt) in enumerate(SAMPLE_QUICK_EDITS):
@@ -671,6 +682,7 @@ def _render_export_actions(live_df: pd.DataFrame, ctx: Step3Context) -> None:
     with col_reset:
         if st.button("🆕 Start Next Order", width="stretch"):
             ctx.on_clear()
+            st.session_state["_reset_order_inputs"] = True
             st.rerun()
 
 
