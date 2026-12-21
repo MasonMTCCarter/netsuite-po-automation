@@ -277,7 +277,7 @@ def main() -> None:
     require_authentication(settings.app_password, logo_path=LOGO_FILE)
 
     init_session_state(settings)
-    theme_key = render_theme_and_header(LOGO_FILE)
+    render_theme_and_header(LOGO_FILE)
     render_demo_banner()
 
     if st.session_state.get("mappings_load_warning"):
@@ -304,14 +304,11 @@ def main() -> None:
         )
 
     st.write("")
-    process_label = (
-        "🎄 Process Order & Generate CSV"
-        if theme_key == "holiday"
-        else "🚀 Process Order & Generate CSV"
-    )
     col_process, col_debug = st.columns([3, 1])
     with col_process:
-        process_clicked = st.button(process_label, type="primary", width="stretch")
+        process_clicked = st.button(
+            "🚀 Process Order & Generate CSV", type="primary", width="stretch"
+        )
     with col_debug:
         debug_mode = st.toggle("🐞 Debug Mode", help="Show raw JSON output from the AI")
 
@@ -341,7 +338,6 @@ def main() -> None:
             mappings_path=MAPPINGS_FILE,
             debug_mode=debug_mode,
             on_clear=clear_results,
-            theme_key=theme_key,
             daily_limiter=daily_limiter,
         )
     )

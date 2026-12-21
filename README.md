@@ -1,5 +1,8 @@
 # NetSuite PO Import Generator
 
+**[Live Demo → netsuite-po-automation.streamlit.app](https://netsuite-po-automation.streamlit.app)**
+*(Click **📄 Load Sample Quote** in Step 2, then **🚀 Process Order & Generate CSV** to test the full pipeline in ~15 seconds—no files or setup required.)*
+
 A modular Streamlit application that extracts purchase order line items and shipping costs from vendor quotes, invoices, spreadsheets, or pasted text using the `google-genai` SDK, maps PR numbers to NetSuite Customer/Project and WBS Task values, runs pre-export validation checks, and exports sanitized NetSuite-ready CSV files.
 
 ## Screenshots
@@ -18,12 +21,13 @@ A modular Streamlit application that extracts purchase order line items and ship
 
 ## Key Features
 
+- **One-Click Interactive Demo Mode:** Includes a **📄 Load Sample Quote** button, default `*.example.json` PR/WBS and combo-split fallbacks, one-click **AI Quick Edit** presets, ephemeral session isolation, and a thread-safe per-session / daily rate limiter for safe public hosting.
 - **Multi-Format Ingestion:** Supports PDF, PNG, JPG/JPEG, CSV, XLSX, XLS, and legacy HTML-masked `.xls` vendor exports (10 MB upload limit), as well as raw pasted text.
 - **Structured AI Extraction & Fallback:** Uses Pydantic v2 schemas (`OrderOutput`, `LineItem`, `QuickEditCommand`) with `tenacity` retries and multi-model fallback chains for both document extraction and Flash-first natural-language **AI Quick Edits**.
 - **Deterministic Post-Processing Pipeline:** Coerces numeric fields, consolidates split shipments, splits combo PR rows from config-driven rules (flagging indivisible quantities for review), applies longest-key-first hyphen-safe PR mappings, and recalculates line amounts live.
 - **Interactive Review & Pre-Export Validation:** Fragment-isolated Step 3 review grid highlights low-confidence rows (`< 0.8`), supports reactive Step 1 PO/date edits without re-running extraction, offers inline quick-add for unmapped PR numbers, and flags zero-cost rows, missing MPNs, blank PO numbers, unmapped PRs, or duplicate MPNs before export.
 - **Hardened Export & Persistence:** Neutralizes spreadsheet formula injection (`=`, `+`, `-`, `@`) on CSV export, sanitizes download filenames, supports optional HMAC-protected password gating (`APP_PASSWORD`), and optionally syncs `pr_mappings.json` and `audit_log.json` to GitHub via the Contents API (15s timeout, 409 conflict retry/merge, 500-entry cap, and local fallback).
-- **Themeable UI:** Includes Light, Dark, and Holiday themes plus optional drop-in branding (`logo.png` in the project root).
+- **Clean Light UI:** Executive light-mode styling with optional drop-in branding (`logo.png` in the project root).
 
 ## Sample NetSuite CSV Output
 
@@ -48,13 +52,15 @@ docs/screenshots/               # UI screenshots embedded in README.md
 .streamlit/
 └── config.toml                 # Default Streamlit theme configuration
 src/netsuite_po/
-├── config.py                   # Streamlit Secrets loading (surfaces TOML syntax errors) & HMAC auth gate
+├── config.py                   # Streamlit Secrets loading (surfaces TOML syntax errors) & combo-split fallback
 ├── schemas.py                  # Pydantic v2 models (LineItem, OrderOutput, QuickEditCommand, ComboSplitRule, AuditEntry)
 ├── gemini_client.py            # Unified google-genai client with tenacity retries & multi-model fallback chains
 ├── parsers.py                  # PDF, image, CSV, XLSX, XLS, and HTML-masked XLS ingestion (10 MB limit)
 ├── transforms.py               # Deterministic pipeline: coerce -> consolidate -> combo split -> PR map -> recalc -> validate -> sanitize
-├── storage.py                  # Hardened GitHub Contents API persistence (timeout=15s, 409 retry/merge, 500-entry cap)
-└── ui.py                       # Themed header, Light/Dark/Holiday switcher, Step 1/2/3 UI, inline PR quick-add & Audit Log
+├── storage.py                  # Hardened GitHub Contents API persistence (timeout=15s, 409 retry/merge, 500-entry cap, example fallback)
+├── rate_limit.py               # Thread-safe per-session and shared daily rate limiter for public demo deployments
+├── sample_data.py              # Full-feature sample vendor quote & one-click AI Quick Edit presets
+└── ui.py                       # Clean light-mode header, Step 1/2/3 UI, sample loader, inline PR quick-add & Audit Log
 tests/
 ├── test_gemini_client.py
 ├── test_parsers.py
@@ -82,7 +88,9 @@ source .venv/bin/activate
 pip install -e ".[dev]"
 ```
 
-### 2. Copy example configuration files
+### 2. *(Optional)* Customize local configuration files
+
+By default, the app automatically falls back to `pr_mappings.example.json` and `combo_splits.example.json` when local runtime files are not present. Copy them only if you want to customize your own persistent local rules:
 
 ```bash
 cp pr_mappings.example.json pr_mappings.json
@@ -98,7 +106,7 @@ Create `.streamlit/secrets.toml` with at least `GEMINI_API_KEY`:
 ```toml
 GEMINI_API_KEY = "your-gemini-api-key"
 
-# Optional: password gate (omit for passwordless local development)
+# Optional: password gate (omit for passwordless local development or public demos)
 # APP_PASSWORD = "your-shared-password"
 
 # Optional: GitHub persistence for pr_mappings.json and audit_log.json
@@ -119,7 +127,7 @@ uv run streamlit run app.py
 ## Testing & Linting
 
 ```bash
-# Run the full unit test suite (32 tests)
+# Run the full unit test suite (40 tests)
 uv run pytest -v
 
 # Lint and format check with Ruff

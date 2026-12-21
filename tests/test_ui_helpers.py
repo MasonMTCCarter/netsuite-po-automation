@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from netsuite_po.ui import (
     BASE_CSS,
-    DARK_VARS,
+    LIGHT_VARS,
     _has_pending_editor_changes,
     build_header_html,
 )
@@ -12,25 +12,19 @@ from netsuite_po.ui import (
 
 def test_build_header_html_has_no_blank_lines_or_indented_code_blocks() -> None:
     """Header HTML must stay single-line without indented blocks so CommonMark never renders code blocks."""
-    for theme in ("light", "dark", "holiday"):
-        html = build_header_html(theme, "data:image/png;base64,AAAA")
-        assert "\n" not in html
-        assert "    " not in html
-        assert "PROCUREMENT UTILITY" in html
-        assert "<h1>NetSuite PO Import Generator</h1>" in html
-        assert 'src="data:image/png;base64,AAAA"' in html
-        if theme == "holiday":
-            assert "Season's Greetings" in html
-        else:
-            assert "Season's Greetings" not in html
+    html = build_header_html("data:image/png;base64,AAAA")
+    assert "\n" not in html
+    assert "    " not in html
+    assert "PROCUREMENT UTILITY" in html
+    assert "<h1>NetSuite PO Import Generator</h1>" in html
+    assert 'src="data:image/png;base64,AAAA"' in html
 
 
 def test_build_header_html_omits_logo_when_unset() -> None:
     """Ensure the logo wrapper is omitted cleanly when no logo image is provided."""
-    for theme in ("light", "dark", "holiday"):
-        html = build_header_html(theme, "")
-        assert "po-logo-wrap" not in html
-        assert "<h1>NetSuite PO Import Generator</h1>" in html
+    html = build_header_html("")
+    assert "po-logo-wrap" not in html
+    assert "<h1>NetSuite PO Import Generator</h1>" in html
 
 
 def test_has_pending_editor_changes() -> None:
@@ -50,18 +44,14 @@ def test_has_pending_editor_changes() -> None:
 
 
 def test_css_regression_guardrails() -> None:
-    """Verify core layout, responsive, and dark-theme CSS rules remain intact."""
+    """Verify core layout, responsive, and light-mode CSS rules remain intact."""
     assert "padding-top: 4.25rem !important;" in BASE_CSS
     assert '[data-testid="stColumn"]:nth-of-type(2)' in BASE_CSS
     assert '[class*="st-key-po_card_"]' in BASE_CSS
     assert 'button[kind="primaryFormSubmit"]' in BASE_CSS
     assert "@media (max-width: 640px)" in BASE_CSS
-
-    assert '[data-testid="stHeader"]' in DARK_VARS
-    assert 'button[kind="secondaryFormSubmit"]' in DARK_VARS
-    assert '[data-testid="stExpander"] details[open] > summary' in DARK_VARS
-    assert '[data-testid="stFileUploaderFile"]' in DARK_VARS
-    assert '[data-testid="stPopoverBody"]' in DARK_VARS
+    assert "--po-surface: #ffffff;" in LIGHT_VARS
+    assert "--po-primary: #1d4ed8;" in LIGHT_VARS
 
 
 def test_parse_mappings_editor_df_filters_blank_and_nan_rows() -> None:
@@ -104,12 +94,10 @@ def test_sample_order_quote_covers_all_showcase_features() -> None:
     assert "Sales Tax" in SAMPLE_ORDER_QUOTE
 
 
-def test_public_theme_options_hide_holiday_and_sample_quick_edits_exist() -> None:
-    """Public mode exposes Light/Dark only and includes one-click sample Quick Edit prompts."""
+def test_sample_quick_edits_exist() -> None:
+    """Verify one-click sample Quick Edit prompts are non-empty."""
     from netsuite_po.sample_data import SAMPLE_QUICK_EDITS
-    from netsuite_po.styles import PUBLIC_THEME_OPTIONS
 
-    assert list(PUBLIC_THEME_OPTIONS.values()) == ["light", "dark"]
     assert len(SAMPLE_QUICK_EDITS) >= 2
     for label, prompt in SAMPLE_QUICK_EDITS:
         assert label.strip() and prompt.strip()

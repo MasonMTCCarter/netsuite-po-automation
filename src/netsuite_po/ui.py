@@ -25,13 +25,7 @@ from netsuite_po.sample_data import (
 from netsuite_po.storage import save_pr_mappings
 from netsuite_po.styles import (
     BASE_CSS,
-    DARK_VARS,
-    HOLIDAY_SNOW_HTML,
-    HOLIDAY_VARS,
     LIGHT_VARS,
-    PUBLIC_THEME_OPTIONS,
-    THEME_OPTIONS,
-    ThemeKey,
     get_theme_css,
 )
 from netsuite_po.transforms import (
@@ -47,14 +41,8 @@ from netsuite_po.transforms import (
 
 __all__ = [
     "BASE_CSS",
-    "DARK_VARS",
-    "HOLIDAY_SNOW_HTML",
-    "HOLIDAY_VARS",
     "LIGHT_VARS",
-    "PUBLIC_THEME_OPTIONS",
-    "THEME_OPTIONS",
     "Step3Context",
-    "ThemeKey",
     "_has_pending_editor_changes",
     "_parse_mappings_editor_df",
     "build_header_html",
@@ -82,7 +70,6 @@ class Step3Context:
     expected_date: str | None = None
     settings: AppSettings | None = None
     mappings_path: Path | None = None
-    theme_key: ThemeKey = "light"
     daily_limiter: DailyRateLimiter | None = None
 
 
@@ -96,58 +83,24 @@ def get_base64_image(image_path: str) -> str:
     return ""
 
 
-def _render_toolbar(*, enable_holiday: bool = False) -> ThemeKey:
-    """Render top quick-guide popover and theme segmented control; return active theme."""
-    active_options = THEME_OPTIONS if enable_holiday else PUBLIC_THEME_OPTIONS
-    if (
-        "ui_theme_label" not in st.session_state
-        or st.session_state.ui_theme_label not in active_options
-    ):
-        st.session_state.ui_theme_label = "☀️ Light"
-
-    guide_col, _, theme_col = st.columns([1.8, 4.0, 4.2])
-    with guide_col:
-        with st.popover("❓ Quick Guide"):
-            st.markdown(
-                """
+def _render_toolbar() -> None:
+    """Render top quick-guide popover."""
+    with st.popover("❓ Quick Guide"):
+        st.markdown(
+            """
 1. Enter a **PO Number** and **Expected Date** in Step 1 (or click **📄 Load Sample Quote** in Step 2).
 2. Upload a **PDF, Image, Excel, or CSV** or paste raw order text in Step 2.
 3. Click **Process Order & Generate CSV**, review any pre-export checks, and download.
 """
-            )
-    with theme_col:
-        selected_label = st.segmented_control(
-            "Theme",
-            options=list(active_options.keys()),
-            default=st.session_state.ui_theme_label,
-            label_visibility="collapsed",
-            key="theme_segmented_control",
         )
-        if selected_label in active_options:
-            st.session_state.ui_theme_label = selected_label
-
-    return active_options.get(st.session_state.ui_theme_label, "light")
 
 
-def render_theme_and_header(logo_path: Path, *, enable_holiday: bool = False) -> ThemeKey:
-    """Render Light/Dark (or optional Holiday) theme switcher, CSS, and application header."""
-    if "holiday_snow_shown" not in st.session_state:
-        st.session_state.holiday_snow_shown = False
-
-    theme_key = _render_toolbar(enable_holiday=enable_holiday)
-    if theme_key == "holiday" and not st.session_state.holiday_snow_shown:
-        st.snow()
-        st.session_state.holiday_snow_shown = True
-    elif theme_key != "holiday":
-        st.session_state.holiday_snow_shown = False
-
-    st.markdown(get_theme_css(theme_key), unsafe_allow_html=True)
-    if theme_key == "holiday":
-        st.markdown(HOLIDAY_SNOW_HTML, unsafe_allow_html=True)
-
+def render_theme_and_header(logo_path: Path) -> None:
+    """Render light-mode CSS, quick-guide toolbar, and application header."""
+    _render_toolbar()
+    st.markdown(get_theme_css(), unsafe_allow_html=True)
     logo_src = get_base64_image(str(logo_path))
-    st.markdown(build_header_html(theme_key, logo_src), unsafe_allow_html=True)
-    return theme_key
+    st.markdown(build_header_html(logo_src), unsafe_allow_html=True)
 
 
 def render_demo_banner() -> None:
@@ -169,23 +122,18 @@ def render_footer() -> None:
     )
 
 
-def build_header_html(theme_key: ThemeKey, logo_src: str = "") -> str:
+def build_header_html(logo_src: str = "") -> str:
     """Build single-line zero-indentation hero header HTML so CommonMark never parses code blocks."""
     logo_html = (
         f'<div class="po-logo-wrap"><img src="{logo_src}" alt="Company Logo"></div>'
         if logo_src
         else ""
     )
-    holiday_pill = (
-        '<span class="po-holiday-pill">🎄 Season\'s Greetings</span>'
-        if theme_key == "holiday"
-        else ""
-    )
     return (
         '<div class="po-header">'
         '<div class="po-header-inner">'
         "<div>"
-        f'<div class="po-eyebrow"><span>PROCUREMENT UTILITY</span>{holiday_pill}</div>'
+        '<div class="po-eyebrow"><span>PROCUREMENT UTILITY</span></div>'
         "<h1>NetSuite PO Import Generator</h1>"
         "<p>Convert vendor quotes, confirmations, and spreadsheets into NetSuite-ready CSV imports</p>"
         "</div>"
@@ -694,16 +642,11 @@ def _render_export_actions(live_df: pd.DataFrame, ctx: Step3Context) -> None:
     csv_buffer = io.BytesIO()
     export_df.to_csv(csv_buffer, index=False)
     file_prefix = sanitize_filename_prefix(ctx.po_number)
-    dl_label = (
-        "🎁 Download NetSuite CSV File"
-        if ctx.theme_key == "holiday"
-        else "📥 Download NetSuite CSV File"
-    )
 
     col_dl, col_sync, col_reset = st.columns([2, 1.3, 1])
     with col_dl:
         st.download_button(
-            label=dl_label,
+            label="📥 Download NetSuite CSV File",
             data=csv_buffer.getvalue(),
             file_name=f"{file_prefix}_NetSuite_Import.csv",
             mime="text/csv",
