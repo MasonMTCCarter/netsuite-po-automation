@@ -1,23 +1,35 @@
 # NetSuite PO Import Generator
 
-**[Live Demo → netsuite-po-automation.streamlit.app](https://netsuite-po-automation.streamlit.app)**
-*(Click **📄 Load Sample Quote** in Step 2, then **🚀 Process Order & Generate CSV** to test the full pipeline in ~15 seconds—no files or setup required.)*
+**[Live Demo: netsuite-po-automation.streamlit.app](https://netsuite-po-automation.streamlit.app)**
+*(Click **Load Sample Quote** in Step 2, then **Process Order & Generate CSV** to test the full pipeline in 15 seconds with no files or setup required.)*
 
-A modular Streamlit application that extracts purchase order line items and shipping costs from vendor quotes, invoices, spreadsheets, or pasted text using the `google-genai` SDK, maps PR numbers to NetSuite Customer/Project and WBS Task values, runs pre-export validation checks, and exports sanitized NetSuite-ready CSV files.
+**NetSuite PO Import Generator** is an open-source Python and Streamlit application built to turn vendor quotes, order confirmations, and spreadsheets (PDF, image, Excel, CSV, or raw text) into clean NetSuite purchase order CSV imports. Rather than relying on manual spreadsheet cleanup, the workflow pairs Google Gemini API extraction with Pydantic validation, configurable PR-to-WBS mapping tables (`pr_mappings.example.json`), automated combo PR splitting, and an editable review grid with pre-export checks. Try the interactive public demo with built-in sample data at https://netsuite-po-automation.streamlit.app (ephemeral session; no uploaded files are stored).
 
 ## Screenshots
 
-### Order Intake & Configuration (Light Mode)
+### 1. App Overview & Workflow
 
-![NetSuite PO Import Generator light mode UI showing Step 1 PO Details, Step 2 Order Source, and Configuration controls](docs/screenshots/netsuite-po-intake-light.png)
+![NetSuite PO Import Generator overview showing hero header, 15-second demo callout, 3-step workflow bar, and Step 1 PO Details](docs/screenshots/NetSuite-PO-01-Overview.png)
 
-### Pre-Export Checks, AI Quick Edits & CSV Export
+### 2. Configurable PR & WBS Mappings
 
-![NetSuite PO Import Generator light mode UI showing NetSuite Pre-Export Checks, AI Quick Edits, interactive line-item review, and CSV export](docs/screenshots/netsuite-po-review-edits-light.png)
+![Expanded Configuration & Settings showing the editable pr_mappings.example.json session table](docs/screenshots/NetSuite-PO-02-PR-Mappings.png)
 
-### Structured JSON Extraction
+### 3. Order-Specific Extraction Rules
 
-![NetSuite PO Import Generator light mode UI showing structured JSON line-item extraction and confidence scores](docs/screenshots/netsuite-po-json-output-light.png)
+![Special Instructions tab showing custom per-order extraction rules](docs/screenshots/NetSuite-PO-03-Special-Instructions.png)
+
+### 4. Sample Quote Input & Processing
+
+![Filled PO-DEMO-2026 details, pasted sample vendor quote text, and Process Order & Generate CSV action bar](docs/screenshots/NetSuite-PO-04-Quote-Input.png)
+
+### 5. Structured AI JSON Debug Output
+
+![Debug Mode Raw AI API Output showing structured JSON parsing of line items, MPNs, PR numbers, and shipping costs](docs/screenshots/NetSuite-PO-05-AI-JSON-Output.png)
+
+### 6. Interactive Review Grid & NetSuite CSV Export
+
+![Step 3 editable review grid showing combo PR split lines 2A and 2B, CSV download bar, and Session Audit Log](docs/screenshots/NetSuite-PO-06-Review-Export.png)
 
 ## Key Features
 
