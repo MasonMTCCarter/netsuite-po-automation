@@ -12,6 +12,11 @@ THEME_OPTIONS: dict[str, ThemeKey] = {
     "🎄 Holiday": "holiday",
 }
 
+PUBLIC_THEME_OPTIONS: dict[str, ThemeKey] = {
+    "☀️ Light": "light",
+    "🌙 Dark": "dark",
+}
+
 BASE_CSS = """
     @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;600&display=swap');
 

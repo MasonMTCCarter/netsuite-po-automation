@@ -36,12 +36,15 @@ from netsuite_po.parsers import (  # noqa: E402
     parse_text_input,
     parse_uploaded_file,
 )
+from netsuite_po.rate_limit import DailyRateLimiter, check_and_consume_quota  # noqa: E402
 from netsuite_po.schemas import AuditEntry  # noqa: E402
 from netsuite_po.storage import load_pr_mappings_with_status, sync_audit_log_to_github  # noqa: E402
 from netsuite_po.transforms import process_order_dataframe  # noqa: E402
 from netsuite_po.ui import (  # noqa: E402
     Step3Context,
     render_config_expander,
+    render_demo_banner,
+    render_footer,
     render_progress_stepper,
     render_session_audit_log,
     render_step1_po_details,
@@ -51,7 +54,9 @@ from netsuite_po.ui import (  # noqa: E402
 )
 
 MAPPINGS_FILE = ROOT_DIR / "pr_mappings.json"
+EXAMPLE_MAPPINGS_FILE = ROOT_DIR / "pr_mappings.example.json"
 COMBO_SPLITS_FILE = ROOT_DIR / "combo_splits.json"
+EXAMPLE_COMBO_SPLITS_FILE = ROOT_DIR / "combo_splits.example.json"
 LOGO_FILE = ROOT_DIR / "logo.png"
 
 
@@ -71,6 +76,12 @@ class ProcessOrderRequest:
 def get_gemini_client(api_key: str) -> GeminiClient:
     """Reuse a single GeminiClient instance across Streamlit reruns."""
     return GeminiClient(api_key=api_key)
+
+
+@st.cache_resource(show_spinner=False)
+def get_daily_rate_limiter() -> DailyRateLimiter:
+    """Share a single thread-safe daily rate limiter across public demo sessions."""
+    return DailyRateLimiter()
 
 
 def clear_results() -> None:
@@ -104,6 +115,7 @@ def init_session_state(settings: AppSettings) -> None:
         mappings, load_warning = load_pr_mappings_with_status(
             local_path=MAPPINGS_FILE,
             config=settings.github_config,
+            fallback_path=EXAMPLE_MAPPINGS_FILE,
         )
         st.session_state.pr_mappings = mappings
         st.session_state.mappings_load_warning = load_warning
@@ -142,9 +154,19 @@ def _execute_order_extraction(
     gemini_client: GeminiClient,
     settings: AppSettings,
     stepper_slot: Any,
+    daily_limiter: DailyRateLimiter,
 ) -> None:
     parsed_input = _parse_order_source(request)
     if parsed_input is None:
+        return
+
+    allowed, limit_msg = check_and_consume_quota(
+        st.session_state,
+        daily_limiter,
+        action="extract",
+    )
+    if not allowed:
+        st.warning(f"⏳ {limit_msg}")
         return
 
     prompt = build_extraction_prompt(
@@ -152,7 +174,9 @@ def _execute_order_extraction(
         custom_instructions=request.custom_instructions,
         company_name=settings.company_name,
     )
-    with st.spinner("⏳ Analyzing order details... This usually takes 30 seconds to 2 minutes."):
+    with st.spinner(
+        "⏳ Extracting line items and applying PR/WBS rules (typically 10–25 seconds)..."
+    ):
         order_output, model_used, raw_output = gemini_client.extract_order(
             prompt,
             text_content=parsed_input.text_content,
@@ -166,7 +190,9 @@ def _execute_order_extraction(
     if raw_df.empty:
         st.warning("⚠️ No valid order items could be found in this document.")
 
-    expected_date_str = request.expected_date.strftime("%m/%d/%Y") if request.expected_date else None
+    expected_date_str = (
+        request.expected_date.strftime("%m/%d/%Y") if request.expected_date else None
+    )
     processed_df, has_indivisible = process_order_dataframe(
         raw_df,
         mappings=st.session_state.pr_mappings,
@@ -209,10 +235,11 @@ def _handle_process_order(
     gemini_client: GeminiClient,
     settings: AppSettings,
     stepper_slot: Any,
+    daily_limiter: DailyRateLimiter,
 ) -> None:
     clear_results()
     try:
-        _execute_order_extraction(request, gemini_client, settings, stepper_slot)
+        _execute_order_extraction(request, gemini_client, settings, stepper_slot, daily_limiter)
     except FileParseError as exc:
         st.error(f"⚠️ {exc}")
     except ValidationError as exc:
@@ -238,7 +265,10 @@ def main() -> None:
     )
 
     try:
-        settings = load_settings(combo_splits_path=COMBO_SPLITS_FILE)
+        settings = load_settings(
+            combo_splits_path=COMBO_SPLITS_FILE,
+            combo_splits_fallback_path=EXAMPLE_COMBO_SPLITS_FILE,
+        )
     except SecretsSyntaxError as exc:
         st.error(f"⚠️ Configuration Error: {exc}")
         st.stop()
@@ -248,15 +278,19 @@ def main() -> None:
 
     init_session_state(settings)
     theme_key = render_theme_and_header(LOGO_FILE)
+    render_demo_banner()
 
     if st.session_state.get("mappings_load_warning"):
         st.warning(f"⚠️ {st.session_state.mappings_load_warning}")
 
     if not settings.gemini_api_key:
-        st.error("⚠️ System Configuration Missing: GEMINI_API_KEY was not found in Streamlit Secrets.")
+        st.error(
+            "⚠️ System Configuration Missing: GEMINI_API_KEY was not found in Streamlit Secrets."
+        )
         st.stop()
 
     gemini_client = get_gemini_client(settings.gemini_api_key)
+    daily_limiter = get_daily_rate_limiter()
     custom_instructions = render_config_expander(settings, MAPPINGS_FILE, clear_results)
     stepper_slot = st.empty()
     po_number, expected_date = render_step1_po_details()
@@ -294,6 +328,7 @@ def main() -> None:
             gemini_client,
             settings,
             stepper_slot,
+            daily_limiter,
         )
 
     expected_date_str = expected_date.strftime("%m/%d/%Y") if expected_date else None
@@ -307,9 +342,11 @@ def main() -> None:
             debug_mode=debug_mode,
             on_clear=clear_results,
             theme_key=theme_key,
+            daily_limiter=daily_limiter,
         )
     )
     render_session_audit_log()
+    render_footer()
 
 
 main()

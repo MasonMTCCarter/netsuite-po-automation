@@ -15,6 +15,13 @@ import streamlit as st
 
 from netsuite_po.config import AppSettings
 from netsuite_po.gemini_client import GeminiClient, GeminiFallbackExhaustedError
+from netsuite_po.rate_limit import DailyRateLimiter, check_and_consume_quota
+from netsuite_po.sample_data import (
+    SAMPLE_ORDER_QUOTE,
+    SAMPLE_PO_NUMBER,
+    SAMPLE_QUICK_EDITS,
+    get_sample_expected_date,
+)
 from netsuite_po.storage import save_pr_mappings
 from netsuite_po.styles import (
     BASE_CSS,
@@ -22,6 +29,7 @@ from netsuite_po.styles import (
     HOLIDAY_SNOW_HTML,
     HOLIDAY_VARS,
     LIGHT_VARS,
+    PUBLIC_THEME_OPTIONS,
     THEME_OPTIONS,
     ThemeKey,
     get_theme_css,
@@ -43,6 +51,7 @@ __all__ = [
     "HOLIDAY_SNOW_HTML",
     "HOLIDAY_VARS",
     "LIGHT_VARS",
+    "PUBLIC_THEME_OPTIONS",
     "THEME_OPTIONS",
     "Step3Context",
     "ThemeKey",
@@ -51,6 +60,8 @@ __all__ = [
     "build_header_html",
     "get_base64_image",
     "render_config_expander",
+    "render_demo_banner",
+    "render_footer",
     "render_progress_stepper",
     "render_session_audit_log",
     "render_step1_po_details",
@@ -72,6 +83,7 @@ class Step3Context:
     settings: AppSettings | None = None
     mappings_path: Path | None = None
     theme_key: ThemeKey = "light"
+    daily_limiter: DailyRateLimiter | None = None
 
 
 @st.cache_data(show_spinner=False)
@@ -84,9 +96,13 @@ def get_base64_image(image_path: str) -> str:
     return ""
 
 
-def _render_toolbar() -> ThemeKey:
+def _render_toolbar(*, enable_holiday: bool = False) -> ThemeKey:
     """Render top quick-guide popover and theme segmented control; return active theme."""
-    if "ui_theme_label" not in st.session_state:
+    active_options = THEME_OPTIONS if enable_holiday else PUBLIC_THEME_OPTIONS
+    if (
+        "ui_theme_label" not in st.session_state
+        or st.session_state.ui_theme_label not in active_options
+    ):
         st.session_state.ui_theme_label = "☀️ Light"
 
     guide_col, _, theme_col = st.columns([1.8, 4.0, 4.2])
@@ -94,7 +110,7 @@ def _render_toolbar() -> ThemeKey:
         with st.popover("❓ Quick Guide"):
             st.markdown(
                 """
-1. Enter a **PO Number** and **Expected Date** in Step 1 (optional—you can update these anytime after extraction).
+1. Enter a **PO Number** and **Expected Date** in Step 1 (or click **📄 Load Sample Quote** in Step 2).
 2. Upload a **PDF, Image, Excel, or CSV** or paste raw order text in Step 2.
 3. Click **Process Order & Generate CSV**, review any pre-export checks, and download.
 """
@@ -102,23 +118,23 @@ def _render_toolbar() -> ThemeKey:
     with theme_col:
         selected_label = st.segmented_control(
             "Theme",
-            options=list(THEME_OPTIONS.keys()),
+            options=list(active_options.keys()),
             default=st.session_state.ui_theme_label,
             label_visibility="collapsed",
             key="theme_segmented_control",
         )
-        if selected_label in THEME_OPTIONS:
+        if selected_label in active_options:
             st.session_state.ui_theme_label = selected_label
 
-    return THEME_OPTIONS.get(st.session_state.ui_theme_label, "light")
+    return active_options.get(st.session_state.ui_theme_label, "light")
 
 
-def render_theme_and_header(logo_path: Path) -> ThemeKey:
-    """Render 3-mode theme switcher (Light / Dark / Holiday), CSS, and application header."""
+def render_theme_and_header(logo_path: Path, *, enable_holiday: bool = False) -> ThemeKey:
+    """Render Light/Dark (or optional Holiday) theme switcher, CSS, and application header."""
     if "holiday_snow_shown" not in st.session_state:
         st.session_state.holiday_snow_shown = False
 
-    theme_key = _render_toolbar()
+    theme_key = _render_toolbar(enable_holiday=enable_holiday)
     if theme_key == "holiday" and not st.session_state.holiday_snow_shown:
         st.snow()
         st.session_state.holiday_snow_shown = True
@@ -132,6 +148,25 @@ def render_theme_and_header(logo_path: Path) -> ThemeKey:
     logo_src = get_base64_image(str(logo_path))
     st.markdown(build_header_html(theme_key, logo_src), unsafe_allow_html=True)
     return theme_key
+
+
+def render_demo_banner() -> None:
+    """Render a compact 1-line quick-start callout before results are generated."""
+    if st.session_state.get("processed_df") is not None:
+        return
+    st.info(
+        "👋 **Try it in 15 seconds:** Click **📄 Load Sample Quote** in Step 2, then "
+        "**🚀 Process Order & Generate CSV** to test AI extraction, combo PR splitting, "
+        "and NetSuite pre-export checks."
+    )
+
+
+def render_footer() -> None:
+    """Render subtle attribution footer at the bottom of the app."""
+    st.caption(
+        "NetSuite PO Import Generator · Built by Mason Carter · "
+        "Public Interactive Demo (ephemeral session — no uploaded files are stored)"
+    )
 
 
 def build_header_html(theme_key: ThemeKey, logo_src: str = "") -> str:
@@ -204,8 +239,13 @@ def _persist_pr_mappings(
     settings: AppSettings,
     mappings_path: Path,
 ) -> bool:
-    """Save PR mappings to session state, local disk, and GitHub; show error on failure."""
+    """Save PR mappings to session state, and persist to disk/GitHub only when configured."""
     st.session_state.pr_mappings = new_mappings
+    if settings.github_config is None and not mappings_path.exists():
+        # Demo mode: keep visitor edits isolated to this browser session.
+        st.session_state.mapping_version = st.session_state.get("mapping_version", 0) + 1
+        return True
+
     ok, err = save_pr_mappings(
         new_mappings,
         local_path=mappings_path,
@@ -221,7 +261,13 @@ def _persist_pr_mappings(
 
 def _render_mappings_tab(settings: AppSettings, mappings_path: Path) -> None:
     """Render the Manage Mappings editor and save handler inside the config expander."""
-    st.markdown("Add, remove, or edit keyword mappings. Click **Save** to sync with GitHub.")
+    if settings.github_config is not None:
+        st.markdown("Add, remove, or edit keyword mappings. Click **Save** to sync with GitHub.")
+    else:
+        st.markdown(
+            "Loaded from example mappings (`pr_mappings.example.json`). "
+            "Edits apply to your current session only."
+        )
     current_map_data = [
         {
             "PR Keyword": k,
@@ -250,7 +296,12 @@ def _render_mappings_tab(settings: AppSettings, mappings_path: Path) -> None:
         return
 
     if _persist_pr_mappings(new_mappings, settings=settings, mappings_path=mappings_path):
-        st.toast("Mappings updated and synced!", icon="✅")
+        toast_msg = (
+            "Mappings updated and synced!"
+            if settings.github_config is not None
+            else "Mappings updated for this session!"
+        )
+        st.toast(toast_msg, icon="✅")
 
 
 def render_config_expander(
@@ -280,10 +331,24 @@ def render_config_expander(
     return custom_instructions
 
 
+UPLOAD_INPUT_OPTION = "📁 Upload File (PDF, Image, Excel, CSV)"
+TEXT_INPUT_OPTION = "📋 Copy & Paste Order Text"
+
+
 def _notify_step1_metadata_updated() -> None:
     """Fire a contextual toast when Step 1 metadata is edited while Step 3 is active."""
     if st.session_state.get("processed_df") is not None:
         st.toast("Order metadata updated in Step 3.", icon="✅")
+
+
+def _load_sample_quote(on_clear: Callable[[], None]) -> None:
+    """Populate Step 1 and Step 2 with the full-feature demo vendor quote."""
+    on_clear()
+    st.session_state["po_number_input"] = SAMPLE_PO_NUMBER
+    st.session_state["expected_date_input"] = get_sample_expected_date()
+    st.session_state["order_input_type"] = TEXT_INPUT_OPTION
+    st.session_state["order_text_input"] = SAMPLE_ORDER_QUOTE
+    st.session_state["sample_quote_loaded_toast"] = True
 
 
 def render_step1_po_details(
@@ -299,6 +364,7 @@ def render_step1_po_details(
                 "PO Number (Optional)",
                 placeholder="Example: PO1001",
                 help="Enter or update the Purchase Order number anytime — updates Step 3 live without re-running AI.",
+                key="po_number_input",
                 on_change=_notify_step1_metadata_updated,
             )
         with col_date:
@@ -306,24 +372,45 @@ def render_step1_po_details(
                 "Expected Date (Optional)",
                 value=None,
                 help="Select or update the expected date anytime — updates Step 3 live without re-running AI.",
+                key="expected_date_input",
                 on_change=_notify_step1_metadata_updated,
             )
     return po_number, expected_date
 
 
 def render_step2_order_input(on_clear: Callable[[], None]) -> tuple[str, Any, str]:
-    """Render Step 2 file uploader or text area."""
+    """Render Step 2 file uploader or text area, plus one-click Load Sample Quote button."""
     uploaded_file_obj = None
     text_input = ""
+    if st.session_state.pop("sample_quote_loaded_toast", False):
+        st.toast(
+            "Sample vendor quote loaded! Click 'Process Order & Generate CSV' to try it.",
+            icon="📄",
+        )
     with st.container(border=True, key="po_card_step2"):
-        st.subheader("Step 2 · Order Source")
+        header_col, sample_col = st.columns([3, 1.35])
+        with header_col:
+            st.subheader("Step 2 · Order Source")
+        with sample_col:
+            st.button(
+                "📄 Load Sample Quote",
+                on_click=_load_sample_quote,
+                args=(on_clear,),
+                help=(
+                    "Load a realistic demo vendor quote showcasing PR/WBS auto-mapping, "
+                    "combo PR splitting, split-shipment consolidation, math evaluation, "
+                    "shipping/tax exclusion, and unmapped PR quick-add."
+                ),
+                width="stretch",
+            )
         input_type = st.radio(
             "Choose how you want to provide order details:",
-            ["📁 Upload File (PDF, Image, Excel, CSV)", "📋 Copy & Paste Order Text"],
+            [UPLOAD_INPUT_OPTION, TEXT_INPUT_OPTION],
             horizontal=True,
+            key="order_input_type",
             on_change=on_clear,
         )
-        if input_type == "📁 Upload File (PDF, Image, Excel, CSV)":
+        if input_type == UPLOAD_INPUT_OPTION:
             uploaded_file_obj = st.file_uploader(
                 "Upload file",
                 type=["pdf", "png", "jpg", "jpeg", "xlsx", "xls", "csv"],
@@ -335,6 +422,7 @@ def render_step2_order_input(on_clear: Callable[[], None]) -> tuple[str, Any, st
                 "Paste order details here:",
                 height=180,
                 placeholder="Paste raw order text or copy-pasted invoice content here...",
+                key="order_text_input",
                 on_change=on_clear,
             )
     return input_type, uploaded_file_obj, text_input
@@ -390,7 +478,9 @@ def _render_inline_pr_form(unmapped_values: list[str]) -> tuple[bool, str, str, 
         with col_wbs:
             new_wbs = st.text_input("Custom WBS Task", placeholder="e.g., 100-1 Fabrication")
 
-        submitted = st.form_submit_button("💾 Save & Apply Mapping", type="primary", width="stretch")
+        submitted = st.form_submit_button(
+            "💾 Save & Apply Mapping", type="primary", width="stretch"
+        )
 
     kw = custom_kw.strip() or selected_pr.strip()
     return submitted, kw, new_cp.strip(), new_wbs.strip()
@@ -454,8 +544,44 @@ def _render_debug_output(debug_mode: bool) -> None:
         st.json(st.session_state.raw_ai_output)
 
 
-def _render_quick_edit_card(synced_df: pd.DataFrame, gemini_client: GeminiClient) -> None:
-    """Render the AI Quick Edits form and apply natural-language table edits."""
+def _execute_quick_edit(
+    edit_prompt: str,
+    synced_df: pd.DataFrame,
+    gemini_client: GeminiClient,
+    daily_limiter: DailyRateLimiter | None,
+) -> None:
+    """Check quota, invoke Gemini quick-edit parser, and apply the table edit."""
+    allowed, limit_msg = check_and_consume_quota(
+        st.session_state,
+        daily_limiter,
+        action="quick_edit",
+    )
+    if not allowed:
+        st.warning(f"⏳ {limit_msg}")
+        return
+
+    with st.spinner("Applying AI Quick Edit..."):
+        try:
+            cmd, _model_used = gemini_client.parse_quick_edit(
+                edit_prompt,
+                list(synced_df.columns),
+            )
+            updated_df = apply_quick_edit(synced_df, cmd, st.session_state.pr_mappings)
+            st.session_state.processed_df = updated_df
+            st.session_state.editor_version = st.session_state.get("editor_version", 0) + 1
+            st.rerun(scope="fragment")
+        except GeminiFallbackExhaustedError:
+            st.error("⏳ Server busy across all backup models. Please wait and try again.")
+        except Exception as exc:
+            st.error(f"⚠️ Failed to apply edit. Please try rewording your prompt. Error: {exc}")
+
+
+def _render_quick_edit_card(
+    synced_df: pd.DataFrame,
+    gemini_client: GeminiClient,
+    daily_limiter: DailyRateLimiter | None = None,
+) -> None:
+    """Render the AI Quick Edits form, one-click sample buttons, and natural-language edit handler."""
     with st.container(border=True, key="po_card_quick_edit"):
         st.markdown("✨ **AI Quick Edits**")
         st.markdown(
@@ -473,23 +599,23 @@ def _render_quick_edit_card(synced_df: pd.DataFrame, gemini_client: GeminiClient
             with col_submit:
                 submit_edit = st.form_submit_button("Apply Edit", type="secondary", width="stretch")
 
-        if not submit_edit or not edit_prompt:
-            return
+        chosen_prompt = edit_prompt.strip() if submit_edit and edit_prompt else ""
 
-        with st.spinner("Executing command..."):
-            try:
-                cmd, _model_used = gemini_client.parse_quick_edit(
-                    edit_prompt,
-                    list(synced_df.columns),
-                )
-                updated_df = apply_quick_edit(synced_df, cmd, st.session_state.pr_mappings)
-                st.session_state.processed_df = updated_df
-                st.session_state.editor_version = st.session_state.get("editor_version", 0) + 1
-                st.rerun(scope="fragment")
-            except GeminiFallbackExhaustedError:
-                st.error("⏳ Server busy across all backup models. Please wait and try again.")
-            except Exception as exc:
-                st.error(f"⚠️ Failed to apply edit. Please try rewording your prompt. Error: {exc}")
+        example_cols = st.columns([1.2] + [2.2] * len(SAMPLE_QUICK_EDITS))
+        with example_cols[0]:
+            st.caption("Try an example:")
+        for idx, (label, sample_prompt) in enumerate(SAMPLE_QUICK_EDITS):
+            with example_cols[idx + 1]:
+                if st.button(
+                    f"⚡ {label}",
+                    key=f"sample_quick_edit_{idx}",
+                    help=f'Runs: "{sample_prompt}"',
+                    width="stretch",
+                ):
+                    chosen_prompt = sample_prompt
+
+        if chosen_prompt:
+            _execute_quick_edit(chosen_prompt, synced_df, gemini_client, daily_limiter)
 
 
 def _render_order_data_editor(synced_df: pd.DataFrame, editor_key: str) -> pd.DataFrame:
@@ -616,7 +742,7 @@ def _render_step3_fragment(ctx: Step3Context) -> None:
     validation_container = st.container()
     quick_add_container = st.container()
 
-    _render_quick_edit_card(synced_df, ctx.gemini_client)
+    _render_quick_edit_card(synced_df, ctx.gemini_client, ctx.daily_limiter)
 
     editor_key = f"order_data_editor_{st.session_state.get('editor_version', 0)}"
     edited_df = _render_order_data_editor(synced_df, editor_key)

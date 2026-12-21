@@ -102,18 +102,10 @@ def parse_combo_splits(raw_config: Any) -> list[ComboSplitRule]:
     return rules
 
 
-def load_combo_splits(
-    secret_config: Any = None,
-    local_path: Path | str | None = None,
-) -> list[ComboSplitRule]:
-    """Load combo split rules from secrets first, falling back to local combo_splits.json."""
-    rules = parse_combo_splits(secret_config)
-    if rules:
-        return rules
-
-    if local_path is None:
+def _read_combo_splits_file(file_path: Path | str | None) -> list[ComboSplitRule]:
+    if file_path is None:
         return []
-    path = Path(local_path)
+    path = Path(file_path)
     if not path.exists():
         return []
     try:
@@ -121,6 +113,22 @@ def load_combo_splits(
         return parse_combo_splits(data)
     except Exception:
         return []
+
+
+def load_combo_splits(
+    secret_config: Any = None,
+    local_path: Path | str | None = None,
+    *,
+    fallback_path: Path | str | None = None,
+) -> list[ComboSplitRule]:
+    """Load combo split rules from secrets, then local combo_splits.json, then example fallback."""
+    rules = parse_combo_splits(secret_config)
+    if rules:
+        return rules
+
+    if local_path is not None and Path(local_path).exists():
+        return _read_combo_splits_file(local_path)
+    return _read_combo_splits_file(fallback_path)
 
 
 def _clean_optional_str(value: Any) -> str | None:
@@ -166,6 +174,7 @@ class AppSettings:
 def load_settings(
     *,
     combo_splits_path: Path | str | None = None,
+    combo_splits_fallback_path: Path | str | None = None,
     secrets_source: Any | None = None,
 ) -> AppSettings:
     """Load all application settings from Streamlit secrets and optional local config."""
@@ -197,5 +206,9 @@ def load_settings(
             get_secret("COMPANY_NAME", "", secrets_source=secrets_source)
         )
         or "",
-        combo_splits=load_combo_splits(raw_combo, local_path=combo_splits_path),
+        combo_splits=load_combo_splits(
+            raw_combo,
+            local_path=combo_splits_path,
+            fallback_path=combo_splits_fallback_path,
+        ),
     )

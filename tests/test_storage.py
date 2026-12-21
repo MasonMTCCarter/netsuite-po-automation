@@ -189,3 +189,45 @@ def test_parse_combo_splits_handles_json_dict_list_and_invalid_entries():
 def test_verify_password_hmac():
     assert verify_password("secret-123", "secret-123") is True
     assert verify_password("wrong", "secret-123") is False
+
+
+def test_load_pr_mappings_falls_back_to_example_when_local_missing(tmp_path: Path):
+    missing_local = tmp_path / "pr_mappings.json"
+    example_file = tmp_path / "pr_mappings.example.json"
+    example_data = {"100-1": {"Customer/Project": "Acme", "Custom WBS Task": "100-1 Fab"}}
+    example_file.write_text(json.dumps(example_data), encoding="utf-8")
+
+    loaded, warning = load_pr_mappings_with_status(
+        local_path=missing_local,
+        config=None,
+        fallback_path=example_file,
+    )
+    assert loaded == example_data
+    assert warning is None
+
+    # Local pr_mappings.json takes precedence over example fallback once created.
+    local_data = {"999": {"Customer/Project": "Custom Co", "Custom WBS Task": "999 Task"}}
+    missing_local.write_text(json.dumps(local_data), encoding="utf-8")
+    loaded_local = load_pr_mappings(
+        local_path=missing_local,
+        config=None,
+        fallback_path=example_file,
+    )
+    assert loaded_local == local_data
+
+
+def test_load_combo_splits_falls_back_to_example_when_local_missing(tmp_path: Path):
+    from netsuite_po.config import load_combo_splits
+
+    missing_local = tmp_path / "combo_splits.json"
+    example_file = tmp_path / "combo_splits.example.json"
+    example_rules = [{"patterns": ["100-1/2"], "targets": ["100-1", "100-2"]}]
+    example_file.write_text(json.dumps(example_rules), encoding="utf-8")
+
+    rules = load_combo_splits(
+        secret_config=None,
+        local_path=missing_local,
+        fallback_path=example_file,
+    )
+    assert len(rules) == 1
+    assert rules[0].targets == ["100-1", "100-2"]

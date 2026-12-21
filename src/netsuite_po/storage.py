@@ -98,8 +98,10 @@ def fetch_json_from_github(
 def load_pr_mappings_with_status(
     local_path: Path | str,
     config: GitHubRepoConfig | None = None,
+    *,
+    fallback_path: Path | str | None = None,
 ) -> tuple[dict[str, dict[str, str]], str | None]:
-    """Load PR mappings from GitHub first, returning any remote-sync warning on local fallback."""
+    """Load PR mappings from GitHub first, then local JSON, then optional example fallback."""
     warning: str | None = None
     if config is not None and config.is_configured:
         remote_data, err = fetch_json_from_github(config, "pr_mappings.json")
@@ -108,15 +110,26 @@ def load_pr_mappings_with_status(
         if err:
             warning = f"Could not load pr_mappings.json from GitHub ({err}); using local copy."
 
-    return _read_local_json_dict(local_path), warning
+    local_file = Path(local_path)
+    if local_file.exists():
+        return _read_local_json_dict(local_file), warning
+    if fallback_path is not None:
+        return _read_local_json_dict(fallback_path), warning
+    return {}, warning
 
 
 def load_pr_mappings(
     local_path: Path | str,
     config: GitHubRepoConfig | None = None,
+    *,
+    fallback_path: Path | str | None = None,
 ) -> dict[str, dict[str, str]]:
-    """Load PR mappings from GitHub data repo/branch first, falling back to local JSON."""
-    mappings, _warning = load_pr_mappings_with_status(local_path=local_path, config=config)
+    """Load PR mappings from GitHub data repo/branch first, falling back to local/example JSON."""
+    mappings, _warning = load_pr_mappings_with_status(
+        local_path=local_path,
+        config=config,
+        fallback_path=fallback_path,
+    )
     return mappings
 
 

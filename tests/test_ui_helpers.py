@@ -81,3 +81,78 @@ def test_parse_mappings_editor_df_filters_blank_and_nan_rows() -> None:
     assert _parse_mappings_editor_df(df) == {
         "100-1": {"Customer/Project": "Acme", "Custom WBS Task": "100-1 Fab"}
     }
+
+
+def test_sample_order_quote_covers_all_showcase_features() -> None:
+    """Verify bundled sample quote includes combo PR, split shipments, math, tax/shipping, and unmapped PR."""
+    from datetime import date
+
+    from netsuite_po.sample_data import (
+        SAMPLE_ORDER_QUOTE,
+        SAMPLE_PO_NUMBER,
+        get_sample_expected_date,
+    )
+
+    assert SAMPLE_PO_NUMBER == "PO-DEMO-2026"
+    assert get_sample_expected_date() > date.today()
+    assert "100-1/2" in SAMPLE_ORDER_QUOTE  # Combo PR split
+    assert "Shipment 1 of 2" in SAMPLE_ORDER_QUOTE and "Shipment 2 of 2" in SAMPLE_ORDER_QUOTE
+    assert "300-1" in SAMPLE_ORDER_QUOTE  # Hyphen-safe longest-key mapping
+    assert "=4+2" in SAMPLE_ORDER_QUOTE  # Math evaluation
+    assert "400-9" in SAMPLE_ORDER_QUOTE  # Unmapped PR quick-add trigger
+    assert "Freight / Shipping" in SAMPLE_ORDER_QUOTE
+    assert "Sales Tax" in SAMPLE_ORDER_QUOTE
+
+
+def test_public_theme_options_hide_holiday_and_sample_quick_edits_exist() -> None:
+    """Public mode exposes Light/Dark only and includes one-click sample Quick Edit prompts."""
+    from netsuite_po.sample_data import SAMPLE_QUICK_EDITS
+    from netsuite_po.styles import PUBLIC_THEME_OPTIONS
+
+    assert list(PUBLIC_THEME_OPTIONS.values()) == ["light", "dark"]
+    assert len(SAMPLE_QUICK_EDITS) >= 2
+    for label, prompt in SAMPLE_QUICK_EDITS:
+        assert label.strip() and prompt.strip()
+
+
+def test_rate_limiter_enforces_session_and_daily_caps_with_day_rollover() -> None:
+    """Verify per-session and global daily rate caps block over-limit calls and reset next day."""
+    from datetime import date
+
+    from netsuite_po.rate_limit import DailyRateLimiter, check_and_consume_quota
+
+    limiter = DailyRateLimiter(max_daily_calls=3)
+    session_a: dict[str, int] = {}
+    day1 = date(2026, 12, 20)
+    day2 = date(2026, 12, 21)
+
+    # Session A hits its 2-extraction cap before the daily cap of 3.
+    assert check_and_consume_quota(
+        session_a, limiter, action="extract", max_session_extractions=2, today=day1
+    ) == (True, None)
+    assert check_and_consume_quota(
+        session_a, limiter, action="extract", max_session_extractions=2, today=day1
+    ) == (True, None)
+    allowed, msg = check_and_consume_quota(
+        session_a, limiter, action="extract", max_session_extractions=2, today=day1
+    )
+    assert allowed is False and msg is not None and "session limit" in msg.lower()
+    assert limiter.remaining(today=day1) == 1
+
+    # Session B consumes the last remaining daily call, then hits the daily cap.
+    session_b: dict[str, int] = {}
+    assert check_and_consume_quota(session_b, limiter, action="quick_edit", today=day1) == (
+        True,
+        None,
+    )
+    allowed_daily, daily_msg = check_and_consume_quota(
+        session_b, limiter, action="quick_edit", today=day1
+    )
+    assert allowed_daily is False and daily_msg is not None and "demo quota" in daily_msg.lower()
+
+    # Next day resets the global daily counter cleanly.
+    assert limiter.remaining(today=day2) == 3
+    assert check_and_consume_quota(session_b, limiter, action="quick_edit", today=day2) == (
+        True,
+        None,
+    )
