@@ -37,8 +37,8 @@ def test_sample_order_cache_hits_and_matches_pipeline_expectations() -> None:
     assert raw_output["shipping_cost"] == 145.0
     assert any(item.confidence_score < 0.8 for item in order_output.items)
 
-    mappings = json.loads((ROOT_DIR / "pr_mappings.example.json").read_text(encoding="utf-8"))
-    combo_rules = json.loads((ROOT_DIR / "combo_splits.example.json").read_text(encoding="utf-8"))
+    mappings = json.loads((ROOT_DIR / "project_mappings.example.json").read_text(encoding="utf-8"))
+    combo_rules = json.loads((ROOT_DIR / "split_rules.example.json").read_text(encoding="utf-8"))
 
     raw_df = pd.DataFrame([item.model_dump(by_alias=True) for item in order_output.items])
     processed_df, has_indivisible = process_order_dataframe(
@@ -75,8 +75,8 @@ def test_sample_quick_edit_cache_hits_and_applies_cleanly() -> None:
     assert hit is not None
     order_output, _, _ = hit
 
-    mappings = json.loads((ROOT_DIR / "pr_mappings.example.json").read_text(encoding="utf-8"))
-    combo_rules = json.loads((ROOT_DIR / "combo_splits.example.json").read_text(encoding="utf-8"))
+    mappings = json.loads((ROOT_DIR / "project_mappings.example.json").read_text(encoding="utf-8"))
+    combo_rules = json.loads((ROOT_DIR / "split_rules.example.json").read_text(encoding="utf-8"))
     raw_df = pd.DataFrame([item.model_dump(by_alias=True) for item in order_output.items])
     df, _ = process_order_dataframe(raw_df, mappings=mappings, combo_rules=combo_rules)
 

@@ -24,7 +24,7 @@ from netsuite_po.sample_data import (
     get_sample_expected_date,
     match_sample_quick_edit_cache,
 )
-from netsuite_po.storage import save_pr_mappings
+from netsuite_po.storage import save_project_mappings
 from netsuite_po.styles import (
     BASE_CSS,
     LIGHT_VARS,
@@ -32,7 +32,7 @@ from netsuite_po.styles import (
 )
 from netsuite_po.transforms import (
     apply_order_metadata,
-    apply_pr_mappings,
+    apply_project_mappings,
     apply_quick_edit,
     extract_unmapped_pr_values,
     recalculate_amounts,
@@ -54,7 +54,7 @@ __all__ = [
     "render_demo_banner",
     "render_footer",
     "render_progress_stepper",
-    "render_session_audit_log",
+    "render_session_export_history",
     "render_step1_po_details",
     "render_step2_order_input",
     "render_step3_results",
@@ -93,16 +93,16 @@ def _render_toolbar() -> None:
     """Render top quick-guide popover and public GitHub repository link."""
     col_guide, col_repo, _ = st.columns([1.9, 2.0, 6.1], vertical_alignment="center")
     with col_guide:
-        with st.popover("❓ Quick Guide", width="stretch"):
+        with st.popover("Quick Guide", width="stretch"):
             st.markdown(
                 """
-1. Enter a **PO Number** and **Expected Date** in Step 1 (or click **📄 Load Sample Quote** in Step 2).
+1. Enter a **PO Number** and **Expected Date** in Step 1 (or click **Load Sample Quote** in Step 2).
 2. Upload a **PDF, Image, Excel, or CSV** or paste raw order text in Step 2.
 3. Click **Process Order & Generate CSV**, review any pre-export checks, and download.
 """
             )
     with col_repo:
-        st.link_button("💻 GitHub Repo", PUBLIC_REPO_URL, width="stretch")
+        st.link_button("GitHub Repo", PUBLIC_REPO_URL, width="stretch")
 
 
 def render_theme_and_header(logo_path: Path) -> None:
@@ -118,8 +118,8 @@ def render_demo_banner() -> None:
     if st.session_state.get("processed_df") is not None:
         return
     st.info(
-        "👋 **Try it in 15 seconds:** Click **📄 Load Sample Quote** in Step 2, then "
-        "**🚀 Process Order & Generate CSV** to test AI extraction, combo PR splitting, "
+        "**Try it in 15 seconds:** Click **Load Sample Quote** in Step 2, then "
+        "**Process Order & Generate CSV** to test AI extraction, combo PR splitting, "
         "and NetSuite pre-export checks."
     )
 
@@ -197,20 +197,20 @@ def _parse_mappings_editor_df(edited_df: pd.DataFrame) -> dict[str, dict[str, st
     return new_mappings
 
 
-def _persist_pr_mappings(
+def _persist_project_mappings(
     new_mappings: dict[str, dict[str, str]],
     *,
     settings: AppSettings,
     mappings_path: Path,
 ) -> bool:
     """Save PR mappings to session state, and persist to disk/GitHub only when configured."""
-    st.session_state.pr_mappings = new_mappings
+    st.session_state.project_mappings = new_mappings
     if settings.github_config is None and not mappings_path.exists():
         # Demo mode: keep visitor edits isolated to this browser session.
         st.session_state.mapping_version = st.session_state.get("mapping_version", 0) + 1
         return True
 
-    ok, err = save_pr_mappings(
+    ok, err = save_project_mappings(
         new_mappings,
         local_path=mappings_path,
         config=settings.github_config,
@@ -229,7 +229,7 @@ def _render_mappings_tab(settings: AppSettings, mappings_path: Path) -> None:
         st.markdown("Add, remove, or edit keyword mappings. Click **Save** to sync with GitHub.")
     else:
         st.markdown(
-            "Loaded from example mappings (`pr_mappings.example.json`). "
+            "Loaded from example mappings (`project_mappings.example.json`). "
             "Edits apply to your current session only."
         )
     current_map_data = [
@@ -238,7 +238,7 @@ def _render_mappings_tab(settings: AppSettings, mappings_path: Path) -> None:
             "Customer/Project": v.get("Customer/Project", ""),
             "Custom WBS Task": v.get("Custom WBS Task", ""),
         }
-        for k, v in st.session_state.pr_mappings.items()
+        for k, v in st.session_state.project_mappings.items()
     ]
     mappings_df = pd.DataFrame(
         current_map_data,
@@ -251,7 +251,7 @@ def _render_mappings_tab(settings: AppSettings, mappings_path: Path) -> None:
         key=f"mappings_editor_{st.session_state.mapping_version}",
     )
 
-    if not st.button("💾 Save Changes", type="primary", width="stretch"):
+    if not st.button("Save Changes", type="primary", width="stretch"):
         return
 
     new_mappings = _parse_mappings_editor_df(edited_mappings_df)
@@ -259,7 +259,7 @@ def _render_mappings_tab(settings: AppSettings, mappings_path: Path) -> None:
         st.error("⚠️ No valid mapping rows detected to save.")
         return
 
-    if _persist_pr_mappings(new_mappings, settings=settings, mappings_path=mappings_path):
+    if _persist_project_mappings(new_mappings, settings=settings, mappings_path=mappings_path):
         toast_msg = (
             "Mappings updated and synced!"
             if settings.github_config is not None
@@ -274,7 +274,7 @@ def render_config_expander(
     on_clear: Callable[[], None],
 ) -> str:
     """Render Special Instructions & Manage Mappings tabs; return custom instructions text."""
-    with st.expander("⚙️ Configuration & Settings", expanded=False):
+    with st.expander("Configuration & Settings", expanded=False):
         tab1, tab2 = st.tabs(["📝 Special Instructions", "🛠️ Manage Mappings"])
 
         with tab1:
@@ -357,7 +357,7 @@ def render_step2_order_input(on_clear: Callable[[], None]) -> tuple[str, Any, st
             st.subheader("Step 2 · Order Source")
         with sample_col:
             st.button(
-                "📄 Load Sample Quote",
+                "Load Sample Quote",
                 on_click=_load_sample_quote,
                 args=(on_clear,),
                 help=(
@@ -463,7 +463,7 @@ def _apply_inline_pr_update(
     live_df: pd.DataFrame,
 ) -> None:
     """Re-apply updated PR mappings to live data, bump editor version, notify, and rerun."""
-    remapped = apply_pr_mappings(live_df, updated_mappings)
+    remapped = apply_project_mappings(live_df, updated_mappings)
     if remapped is not None:
         st.session_state.processed_df = recalculate_amounts(remapped)
     st.session_state.editor_version = st.session_state.get("editor_version", 0) + 1
@@ -485,10 +485,10 @@ def _save_and_apply_inline_pr_mapping(
         return
 
     updated_mappings = {
-        **st.session_state.pr_mappings,
+        **st.session_state.project_mappings,
         kw: {"Customer/Project": cp, "Custom WBS Task": wbs},
     }
-    if not _persist_pr_mappings(
+    if not _persist_project_mappings(
         updated_mappings, settings=ctx.settings, mappings_path=ctx.mappings_path
     ):
         return
@@ -528,7 +528,7 @@ def _has_pending_editor_changes(editor_state: Any) -> bool:
 def _render_debug_output(debug_mode: bool) -> None:
     if not debug_mode or not st.session_state.raw_ai_output:
         return
-    with st.expander("🐞 Debug Mode: Raw AI API Output", expanded=True):
+    with st.expander("Debug Mode: Raw AI API Output", expanded=True):
         fallback_notes = st.session_state.get("fallback_notes", [])
         if fallback_notes:
             st.caption("Fallback chain notes: " + " → ".join(fallback_notes))
@@ -545,7 +545,7 @@ def _execute_quick_edit(
     cached_edit = match_sample_quick_edit_cache(edit_prompt, list(synced_df.columns))
     if cached_edit is not None:
         cmd, _model_used = cached_edit
-        updated_df = apply_quick_edit(synced_df, cmd, st.session_state.pr_mappings)
+        updated_df = apply_quick_edit(synced_df, cmd, st.session_state.project_mappings)
         st.session_state.processed_df = updated_df
         st.session_state.editor_version = st.session_state.get("editor_version", 0) + 1
         st.rerun(scope="fragment")
@@ -566,7 +566,7 @@ def _execute_quick_edit(
                 edit_prompt,
                 list(synced_df.columns),
             )
-            updated_df = apply_quick_edit(synced_df, cmd, st.session_state.pr_mappings)
+            updated_df = apply_quick_edit(synced_df, cmd, st.session_state.project_mappings)
             st.session_state.processed_df = updated_df
             st.session_state.editor_version = st.session_state.get("editor_version", 0) + 1
             st.rerun(scope="fragment")
@@ -610,7 +610,7 @@ def _render_quick_edit_card(
         for idx, (label, sample_prompt) in enumerate(SAMPLE_QUICK_EDITS):
             with example_cols[idx + 1]:
                 if st.button(
-                    f"⚡ {label}",
+                    label,
                     key=f"sample_quick_edit_{idx}",
                     help=f'Runs: "{sample_prompt}"',
                     width="stretch",
@@ -738,7 +738,7 @@ def _render_export_actions(live_df: pd.DataFrame, ctx: Step3Context) -> None:
     col_dl, col_sync, col_reset = st.columns([2, 1.3, 1])
     with col_dl:
         st.download_button(
-            label="📥 Download NetSuite CSV File",
+            label="Download NetSuite CSV File",
             data=csv_buffer.getvalue(),
             file_name=f"{file_prefix}_NetSuite_Import.csv",
             mime="text/csv",
@@ -746,12 +746,12 @@ def _render_export_actions(live_df: pd.DataFrame, ctx: Step3Context) -> None:
             width="stretch",
         )
     with col_sync:
-        if st.button("🔄 Refresh Grid Values", width="stretch"):
+        if st.button("Refresh Grid Values", width="stretch"):
             st.session_state.processed_df = live_df
             st.session_state.editor_version = st.session_state.get("editor_version", 0) + 1
             st.rerun(scope="fragment")
     with col_reset:
-        if st.button("🆕 Start Next Order", width="stretch"):
+        if st.button("Start Next Order", width="stretch"):
             ctx.on_clear()
             st.session_state["_reset_order_inputs"] = True
             st.rerun()
@@ -785,7 +785,7 @@ def _render_step3_fragment(ctx: Step3Context) -> None:
     edited_df = _drop_blank_editor_rows(edited_df)
 
     live_df = recalculate_amounts(edited_df)
-    live_df = apply_pr_mappings(live_df, st.session_state.pr_mappings)
+    live_df = apply_project_mappings(live_df, st.session_state.project_mappings)
     live_df = apply_order_metadata(
         live_df,
         po_number=ctx.po_number,
@@ -804,12 +804,12 @@ def _render_step3_fragment(ctx: Step3Context) -> None:
     issues = validate_export_dataframe(
         live_df,
         po_number=ctx.po_number,
-        mappings=st.session_state.pr_mappings,
+        mappings=st.session_state.project_mappings,
     )
     with validation_container:
         _render_validation_checklist(issues)
 
-    unmapped_vals = extract_unmapped_pr_values(live_df, st.session_state.pr_mappings.keys())
+    unmapped_vals = extract_unmapped_pr_values(live_df, st.session_state.project_mappings.keys())
     with quick_add_container:
         _render_inline_pr_quick_add(unmapped_vals, live_df, ctx)
 
@@ -823,12 +823,12 @@ def render_step3_results(ctx: Step3Context) -> None:
     _render_step3_fragment(ctx)
 
 
-def render_session_audit_log() -> None:
+def render_session_export_history() -> None:
     """Render the in-session audit history table and sanitized CSV download."""
     if not st.session_state.audit_history:
         return
 
-    with st.expander("📜 Session Audit Log & History"):
+    with st.expander("Session Export History"):
         st.markdown("Overview of all orders processed during this session:")
         history_df = pd.DataFrame(st.session_state.audit_history)
         st.dataframe(history_df, width="stretch", hide_index=True)
@@ -841,13 +841,13 @@ def render_session_audit_log() -> None:
         col_hist_dl, col_hist_clear = st.columns([2, 1])
         with col_hist_dl:
             st.download_button(
-                label="📥 Download Local Audit Log (CSV)",
+                label="Download Local Export History (CSV)",
                 data=hist_buffer.getvalue(),
-                file_name=f"Audit_Log_{datetime.now().strftime('%Y%m%d_%H%M%S')}.csv",
+                file_name=f"Export_History_{datetime.now().strftime('%Y%m%d_%H%M%S')}.csv",
                 mime="text/csv",
                 width="stretch",
             )
         with col_hist_clear:
-            if st.button("🗑️ Clear Local Audit Log", width="stretch"):
+            if st.button("Clear Local Export History", width="stretch"):
                 st.session_state.audit_history = []
                 st.rerun()

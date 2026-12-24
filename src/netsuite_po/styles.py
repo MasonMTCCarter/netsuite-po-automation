@@ -213,7 +213,7 @@ LIGHT_VARS = """
         --po-primary-soft: rgba(29, 78, 216, 0.35);
         --po-primary-tint: rgba(29, 78, 216, 0.06);
         --po-pill-bg: #e2e8f0;
-        --po-stripe: linear-gradient(90deg, #1d4ed8 0%, #1d4ed8 46%, #c89b3c 50%, #b91c1c 54%, #b91c1c 100%);
+        --po-stripe: #1d4ed8;
         --po-kpi-1: #1d4ed8;
         --po-kpi-2: #0f766e;
         --po-kpi-3: #b91c1c;

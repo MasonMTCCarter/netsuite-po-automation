@@ -9,7 +9,7 @@ import pytest
 
 from netsuite_po.schemas import ComboSplitRule, QuickEditCommand
 from netsuite_po.transforms import (
-    apply_pr_mappings,
+    apply_project_mappings,
     apply_quick_edit,
     build_pr_regex,
     consolidate_split_items,
@@ -184,7 +184,7 @@ def test_recalculate_amounts_after_manual_edits():
     assert df["Amount"].tolist() == original_amounts
 
 
-def test_apply_pr_mappings_is_non_mutating_longest_first_and_preserves_warnings():
+def test_apply_project_mappings_is_non_mutating_longest_first_and_preserves_warnings():
     df = pd.DataFrame(
         [
             {"PR #": "Job 100-1", "Customer/Project": "", "Custom WBS Task": ""},
@@ -201,7 +201,7 @@ def test_apply_pr_mappings_is_non_mutating_longest_first_and_preserves_warnings(
         "100-1": {"Customer/Project": "Long", "Custom WBS Task": "Long WBS"},
     }
 
-    mapped = apply_pr_mappings(df, mappings)
+    mapped = apply_project_mappings(df, mappings)
     assert mapped is not None
     assert mapped.iloc[0]["Customer/Project"] == "Long"
     assert mapped.iloc[1]["Customer/Project"] == "Short"
@@ -329,7 +329,7 @@ def test_hyphen_safe_pr_mapping_does_not_leak_base_key_to_unmapped_subkey():
         "100-1": {"Customer/Project": "Sub1", "Custom WBS Task": "Sub1 WBS"},
     }
 
-    mapped = apply_pr_mappings(df, mappings)
+    mapped = apply_project_mappings(df, mappings)
     assert mapped is not None
     assert mapped.iloc[0]["Customer/Project"] == "Base"
     assert mapped.iloc[1]["Customer/Project"] == "Sub1"
@@ -469,7 +469,7 @@ def test_pr_boundary_blocks_underscore_suffix_leakage():
             {"PR #": "PR-100_X", "Customer/Project": "", "Custom WBS Task": ""},
         ]
     )
-    mapped = apply_pr_mappings(df, mappings)
+    mapped = apply_project_mappings(df, mappings)
     assert mapped is not None
     assert mapped.iloc[0]["Customer/Project"] == "Proj"
     assert mapped.iloc[1]["Customer/Project"] == ""

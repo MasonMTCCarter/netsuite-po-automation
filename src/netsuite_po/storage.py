@@ -13,7 +13,7 @@ from typing import Any
 import requests
 
 GITHUB_API_TIMEOUT = 15
-AUDIT_LOG_MAX_ENTRIES = 500
+EXPORT_HISTORY_MAX_ENTRIES = 500
 
 
 @dataclass(frozen=True)
@@ -95,7 +95,7 @@ def fetch_json_from_github(
         return None, str(exc)
 
 
-def load_pr_mappings_with_status(
+def load_project_mappings_with_status(
     local_path: Path | str,
     config: GitHubRepoConfig | None = None,
     *,
@@ -104,11 +104,11 @@ def load_pr_mappings_with_status(
     """Load PR mappings from GitHub first, then local JSON, then optional example fallback."""
     warning: str | None = None
     if config is not None and config.is_configured:
-        remote_data, err = fetch_json_from_github(config, "pr_mappings.json")
+        remote_data, err = fetch_json_from_github(config, "project_mappings.json")
         if isinstance(remote_data, dict):
             return remote_data, None
         if err:
-            warning = f"Could not load pr_mappings.json from GitHub ({err}); using local copy."
+            warning = f"Could not load project_mappings.json from GitHub ({err}); using local copy."
 
     local_file = Path(local_path)
     if local_file.exists():
@@ -118,14 +118,14 @@ def load_pr_mappings_with_status(
     return {}, warning
 
 
-def load_pr_mappings(
+def load_project_mappings(
     local_path: Path | str,
     config: GitHubRepoConfig | None = None,
     *,
     fallback_path: Path | str | None = None,
 ) -> dict[str, dict[str, str]]:
     """Load PR mappings from GitHub data repo/branch first, falling back to local/example JSON."""
-    mappings, _warning = load_pr_mappings_with_status(
+    mappings, _warning = load_project_mappings_with_status(
         local_path=local_path,
         config=config,
         fallback_path=fallback_path,
@@ -210,28 +210,28 @@ def github_put_json_with_retry(
     return False, last_error or "GitHub API Error: max retries exceeded"
 
 
-def sync_pr_mappings_to_github(
+def sync_project_mappings_to_github(
     mappings: dict[str, dict[str, str]],
     config: GitHubRepoConfig,
     *,
-    file_path: str = "pr_mappings.json",
+    file_path: str = "project_mappings.json",
 ) -> tuple[bool, str | None]:
-    """Persist pr_mappings.json to GitHub with timeout and 409 retry."""
+    """Persist project_mappings.json to GitHub with timeout and 409 retry."""
     return github_put_json_with_retry(
         config=config,
         file_path=file_path,
         build_content_fn=lambda _existing: mappings,
-        commit_message="Update pr_mappings.json via NetSuite App UI",
+        commit_message="Update project_mappings.json via NetSuite App UI",
     )
 
 
-def save_pr_mappings(
+def save_project_mappings(
     mappings: dict[str, dict[str, str]],
     *,
     local_path: Path | str,
     config: GitHubRepoConfig | None = None,
 ) -> tuple[bool, str | None]:
-    """Write pr_mappings.json locally (best-effort) and sync to GitHub if configured."""
+    """Write project_mappings.json locally (best-effort) and sync to GitHub if configured."""
     try:
         path = Path(local_path)
         with path.open("w", encoding="utf-8") as fh:
@@ -244,17 +244,17 @@ def save_pr_mappings(
     if config is None or not config.is_configured:
         return True, None
 
-    return sync_pr_mappings_to_github(mappings=mappings, config=config)
+    return sync_project_mappings_to_github(mappings=mappings, config=config)
 
 
-def sync_audit_log_to_github(
+def sync_export_history_to_github(
     new_entry: dict[str, Any],
     config: GitHubRepoConfig,
     *,
-    file_path: str = "audit_log.json",
-    max_entries: int = AUDIT_LOG_MAX_ENTRIES,
+    file_path: str = "export_history.json",
+    max_entries: int = EXPORT_HISTORY_MAX_ENTRIES,
 ) -> tuple[bool, str | None]:
-    """Prepend an entry to audit_log.json on GitHub, capped at max_entries, with 409 retry."""
+    """Prepend an entry to export_history.json on GitHub, capped at max_entries, with 409 retry."""
 
     def _build_log(existing: Any) -> list[dict[str, Any]]:
         current_log = list(existing) if isinstance(existing, list) else []

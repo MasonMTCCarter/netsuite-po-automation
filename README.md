@@ -3,7 +3,7 @@
 **[Live Demo: netsuite-po-automation.streamlit.app](https://netsuite-po-automation.streamlit.app)**
 *(Click **Load Sample Quote** in Step 2, then **Process Order & Generate CSV** to test the full pipeline in 15 seconds with no files or setup required.)*
 
-**NetSuite PO Import Generator** is an open-source Python and Streamlit application built to turn vendor quotes, order confirmations, and spreadsheets (PDF, image, Excel, CSV, or raw text) into clean NetSuite purchase order CSV imports. Rather than relying on manual spreadsheet cleanup, the workflow pairs Google Gemini API extraction with Pydantic validation, configurable PR-to-WBS mapping tables (`pr_mappings.example.json`), automated combo PR splitting, and an editable review grid with pre-export checks. Try the interactive public demo with built-in sample data at https://netsuite-po-automation.streamlit.app (ephemeral session; no uploaded files are stored).
+**NetSuite PO Import Generator** is an open-source Python and Streamlit application built to turn vendor quotes, order confirmations, and spreadsheets (PDF, image, Excel, CSV, or raw text) into clean NetSuite purchase order CSV imports. Rather than relying on manual spreadsheet cleanup, the workflow pairs Google Gemini API extraction with Pydantic validation, configurable PR-to-WBS mapping tables (`project_mappings.example.json`), automated combo PR splitting, and an editable review grid with pre-export checks. Try the interactive public demo with built-in sample data at https://netsuite-po-automation.streamlit.app (ephemeral session; no uploaded files are stored).
 
 ## Screenshots
 
@@ -13,7 +13,7 @@
 
 ### 2. Configurable PR & WBS Mappings
 
-![Expanded Configuration & Settings showing the editable pr_mappings.example.json session table](docs/screenshots/NetSuite-PO-02-PR-Mappings.png)
+![Expanded Configuration & Settings showing the editable project_mappings.example.json session table](docs/screenshots/NetSuite-PO-02-PR-Mappings.png)
 
 ### 3. Order-Specific Extraction Rules
 
@@ -38,7 +38,7 @@
 - **Structured AI Extraction & Fallback:** Uses Pydantic v2 schemas (`OrderOutput`, `LineItem`, `QuickEditCommand`) with `tenacity` retries and multi-model fallback chains for both document extraction and Flash-first natural-language **AI Quick Edits**.
 - **Deterministic Post-Processing Pipeline:** Coerces numeric fields, consolidates split shipments, splits combo PR rows from config-driven rules (flagging indivisible quantities for review), applies longest-key-first hyphen-safe PR mappings, and recalculates line amounts live.
 - **Interactive Review & Pre-Export Validation:** Fragment-isolated Step 3 review grid highlights low-confidence rows (`< 0.8`), supports reactive Step 1 PO/date edits without re-running extraction, offers inline quick-add for unmapped PR numbers, and flags zero-cost rows, missing MPNs, blank PO numbers, unmapped PRs, or duplicate MPNs before export.
-- **Hardened Export & Persistence:** Neutralizes spreadsheet formula injection (`=`, `+`, `-`, `@`) on CSV export, sanitizes download filenames, supports optional HMAC-protected password gating (`APP_PASSWORD`), and optionally syncs `pr_mappings.json` and `audit_log.json` to GitHub via the Contents API (15s timeout, 409 conflict retry/merge, 500-entry cap, and local fallback).
+- **Hardened Export & Persistence:** Neutralizes spreadsheet formula injection (`=`, `+`, `-`, `@`) on CSV export, sanitizes download filenames, supports optional HMAC-protected password gating (`APP_PASSWORD`), and optionally syncs `project_mappings.json` and `export_history.json` to GitHub via the Contents API (15s timeout, 409 conflict retry/merge, 500-entry cap, and local fallback).
 - **Clean Light UI:** Executive light-mode styling with optional drop-in branding (`logo.png` in the project root).
 
 ## Sample NetSuite CSV Output
@@ -58,8 +58,8 @@ Line Item,Customer/Project,Custom WBS Task,PO,PR #,Manufacturer Part Number,Item
 app.py                          # Streamlit entrypoint
 pyproject.toml                  # Package metadata, runtime/dev dependencies, Ruff & Pytest config
 requirements.txt                # Streamlit Community Cloud dependency list
-pr_mappings.example.json        # Example PR -> NetSuite Customer/Project & WBS Task mappings
-combo_splits.example.json       # Example combo PR split rules
+project_mappings.example.json        # Example PR -> NetSuite Customer/Project & WBS Task mappings
+split_rules.example.json       # Example combo PR split rules
 docs/screenshots/               # UI screenshots embedded in README.md
 .streamlit/
 └── config.toml                 # Default Streamlit theme configuration
@@ -102,14 +102,14 @@ pip install -e ".[dev]"
 
 ### 2. *(Optional)* Customize local configuration files
 
-By default, the app automatically falls back to `pr_mappings.example.json` and `combo_splits.example.json` when local runtime files are not present. Copy them only if you want to customize your own persistent local rules:
+By default, the app automatically falls back to `project_mappings.example.json` and `split_rules.example.json` when local runtime files are not present. Copy them only if you want to customize your own persistent local rules:
 
 ```bash
-cp pr_mappings.example.json pr_mappings.json
-cp combo_splits.example.json combo_splits.json
+cp project_mappings.example.json project_mappings.json
+cp split_rules.example.json split_rules.json
 ```
 
-*(Optional)* Drop a `logo.png` file in the project root to display a custom logo in the header and login screen. Local runtime files (`pr_mappings.json`, `combo_splits.json`, `audit_log.json`, `logo.png`, and `.streamlit/secrets.toml`) are gitignored.
+*(Optional)* Drop a `logo.png` file in the project root to display a custom logo in the header and login screen. Local runtime files (`project_mappings.json`, `split_rules.json`, `export_history.json`, `logo.png`, and `.streamlit/secrets.toml`) are gitignored.
 
 ### 3. Configure Streamlit Secrets
 
@@ -121,7 +121,7 @@ GEMINI_API_KEY = "your-gemini-api-key"
 # Optional: password gate (omit for passwordless local development or public demos)
 # APP_PASSWORD = "your-shared-password"
 
-# Optional: GitHub persistence for pr_mappings.json and audit_log.json
+# Optional: GitHub persistence for project_mappings.json and export_history.json
 # GITHUB_TOKEN = "github_pat_..."
 # GITHUB_DATA_REPO = "owner/private-data-repo"
 # GITHUB_DATA_BRANCH = "data"
@@ -152,11 +152,11 @@ uvx ruff format --check .
 | Secret | Required | Description |
 | :--- | :--- | :--- |
 | `GEMINI_API_KEY` | Yes | Google Gemini API key used for order extraction and AI Quick Edits via `google-genai`. |
-| `GITHUB_TOKEN` | No | GitHub Personal Access Token for reading/syncing `pr_mappings.json` and `audit_log.json`. Use a **fine-grained PAT** scoped **only** to the target repository with `Contents: Read and write` permission. |
+| `GITHUB_TOKEN` | No | GitHub Personal Access Token for reading/syncing `project_mappings.json` and `export_history.json`. Use a **fine-grained PAT** scoped **only** to the target repository with `Contents: Read and write` permission. |
 | `GITHUB_REPO` | No | Default GitHub repository in `owner/repo` format used for persistence if `GITHUB_DATA_REPO` is not set. |
 | `GITHUB_BRANCH` | No | Default GitHub branch (defaults to `"main"`) used if `GITHUB_DATA_BRANCH` is not set. |
-| `GITHUB_DATA_REPO` | No | Optional separate `owner/repo` target for runtime data (`pr_mappings.json` and `audit_log.json`). Checked first on startup before falling back to local `pr_mappings.json`. |
+| `GITHUB_DATA_REPO` | No | Optional separate `owner/repo` target for runtime data (`project_mappings.json` and `export_history.json`). Checked first on startup before falling back to local `project_mappings.json`. |
 | `GITHUB_DATA_BRANCH` | No | Optional separate branch target for runtime data commits (e.g., `"data"`) so commits do not trigger Streamlit Community Cloud rebuilds on `main`. |
 | `APP_PASSWORD` | No | Optional shared password enforced via `hmac.compare_digest` before any API keys, mappings, or UI load. Leave unset for passwordless local development. |
 | `COMPANY_NAME` | No | Optional company name referenced as an example in the extraction prompt's "no PR guessing" rule. |
-| `COMBO_SPLITS` | No | Optional JSON string (or TOML array/table) defining combo PR split rules using the schema `[{"patterns": ["100-1/2"], "targets": ["100-1", "100-2"]}]`. Falls back to a local `combo_splits.json` file if unset. |
+| `SPLIT_RULES` | No | Optional JSON string (or TOML array/table) defining combo PR split rules using the schema `[{"patterns": ["100-1/2"], "targets": ["100-1", "100-2"]}]`. Falls back to a local `split_rules.json` file if unset. |

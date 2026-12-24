@@ -9,7 +9,7 @@ from typing import Any
 
 import pandas as pd
 
-from netsuite_po.config import parse_combo_splits
+from netsuite_po.config import parse_split_rules
 from netsuite_po.schemas import NETSUITE_BASE_COLUMNS, ComboSplitRule, QuickEditCommand
 
 FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r", "\n")
@@ -249,7 +249,7 @@ def _resolve_combo_rules(
     """Normalize optional raw combo split rules into ComboSplitRule objects."""
     if combo_rules is None:
         return []
-    return parse_combo_splits(list(combo_rules))
+    return parse_split_rules(list(combo_rules))
 
 
 def split_combo_pr_rows(
@@ -298,7 +298,7 @@ def _find_matching_pr_key(
     return None
 
 
-def _can_apply_pr_mappings(
+def _can_apply_project_mappings(
     df: pd.DataFrame,
     mappings: Mapping[str, Mapping[str, str]] | None,
 ) -> bool:
@@ -330,7 +330,7 @@ def _resolve_pr_mapping(
     return mappings[matched_key]
 
 
-def apply_pr_mappings(
+def apply_project_mappings(
     df: pd.DataFrame | None,
     mappings: Mapping[str, Mapping[str, str]] | None = None,
 ) -> pd.DataFrame | None:
@@ -338,7 +338,7 @@ def apply_pr_mappings(
     if df is None:
         return None
     result = df.copy()
-    if not _can_apply_pr_mappings(result, mappings):
+    if not _can_apply_project_mappings(result, mappings):
         return result
 
     assert mappings is not None
@@ -406,7 +406,7 @@ def process_order_dataframe(
     result, has_indivisible = split_combo_pr_rows(result, combo_rules=combo_rules)
     assert result is not None
     # 4. Apply PR mappings
-    result = apply_pr_mappings(result, mappings=mappings)
+    result = apply_project_mappings(result, mappings=mappings)
     assert result is not None
     # 5. Recalculate amounts
     result = recalculate_amounts(result)
@@ -455,7 +455,7 @@ def apply_quick_edit(
         result.loc[mask, cmd.target_column] = typed_value
 
     result = recalculate_amounts(result)
-    result = apply_pr_mappings(result, mappings=mappings)
+    result = apply_project_mappings(result, mappings=mappings)
     assert result is not None
     return result
 

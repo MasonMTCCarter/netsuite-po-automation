@@ -1,12 +1,12 @@
 .streamlit/secrets.toml
 .env
 *.env
-combo_splits.json
+split_rules.json
 __pycache__/
 .venv/
 .pytest_cache/
 .DS_Store
 *.egg-info/
-audit_log.json
-pr_mappings.json
+export_history.json
+project_mappings.json
 logo.png

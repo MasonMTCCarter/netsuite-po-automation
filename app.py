@@ -42,7 +42,7 @@ from netsuite_po.sample_data import (  # noqa: E402
     match_sample_order_cache,
 )
 from netsuite_po.schemas import AuditEntry  # noqa: E402
-from netsuite_po.storage import load_pr_mappings_with_status, sync_audit_log_to_github  # noqa: E402
+from netsuite_po.storage import load_project_mappings_with_status, sync_export_history_to_github  # noqa: E402
 from netsuite_po.transforms import process_order_dataframe  # noqa: E402
 from netsuite_po.ui import (  # noqa: E402
     Step3Context,
@@ -50,17 +50,17 @@ from netsuite_po.ui import (  # noqa: E402
     render_demo_banner,
     render_footer,
     render_progress_stepper,
-    render_session_audit_log,
+    render_session_export_history,
     render_step1_po_details,
     render_step2_order_input,
     render_step3_results,
     render_theme_and_header,
 )
 
-MAPPINGS_FILE = ROOT_DIR / "pr_mappings.json"
-EXAMPLE_MAPPINGS_FILE = ROOT_DIR / "pr_mappings.example.json"
-COMBO_SPLITS_FILE = ROOT_DIR / "combo_splits.json"
-EXAMPLE_COMBO_SPLITS_FILE = ROOT_DIR / "combo_splits.example.json"
+MAPPINGS_FILE = ROOT_DIR / "project_mappings.json"
+EXAMPLE_MAPPINGS_FILE = ROOT_DIR / "project_mappings.example.json"
+SPLIT_RULES_FILE = ROOT_DIR / "split_rules.json"
+EXAMPLE_SPLIT_RULES_FILE = ROOT_DIR / "split_rules.example.json"
 LOGO_FILE = ROOT_DIR / "logo.png"
 
 
@@ -99,7 +99,7 @@ def clear_results() -> None:
 
 
 def init_session_state(settings: AppSettings) -> None:
-    """Initialize session state once per session (load pr_mappings once, not every rerun)."""
+    """Initialize session state once per session (load project_mappings once, not every rerun)."""
     defaults = {
         "processed_df": None,
         "shipping_cost": None,
@@ -120,13 +120,13 @@ def init_session_state(settings: AppSettings) -> None:
         st.session_state["expected_date_input"] = None
         st.session_state["order_text_input"] = ""
 
-    if "pr_mappings" not in st.session_state:
-        mappings, load_warning = load_pr_mappings_with_status(
+    if "project_mappings" not in st.session_state:
+        mappings, load_warning = load_project_mappings_with_status(
             local_path=MAPPINGS_FILE,
             config=settings.github_config,
             fallback_path=EXAMPLE_MAPPINGS_FILE,
         )
-        st.session_state.pr_mappings = mappings
+        st.session_state.project_mappings = mappings
         st.session_state.mappings_load_warning = load_warning
 
 
@@ -151,7 +151,7 @@ def _record_and_sync_audit(
     if github_cfg is None:
         return
     with st.spinner("Syncing to GitHub Audit Log..."):
-        ok, err = sync_audit_log_to_github(audit_entry, config=github_cfg)
+        ok, err = sync_export_history_to_github(audit_entry, config=github_cfg)
         if not ok:
             if err:
                 st.error(err)
@@ -218,8 +218,8 @@ def _execute_order_extraction(
     )
     processed_df, has_indivisible = process_order_dataframe(
         raw_df,
-        mappings=st.session_state.pr_mappings,
-        combo_rules=settings.combo_splits,
+        mappings=st.session_state.project_mappings,
+        combo_rules=settings.split_rules,
         expected_date=expected_date_str,
     )
     st.session_state.processed_df = processed_df
@@ -301,8 +301,8 @@ def main() -> None:
 
     try:
         settings = load_settings(
-            combo_splits_path=COMBO_SPLITS_FILE,
-            combo_splits_fallback_path=EXAMPLE_COMBO_SPLITS_FILE,
+            split_rules_path=SPLIT_RULES_FILE,
+            split_rules_fallback_path=EXAMPLE_SPLIT_RULES_FILE,
         )
     except SecretsSyntaxError as exc:
         st.error(f"⚠️ Configuration Error: {exc}")
@@ -330,8 +330,29 @@ def main() -> None:
     daily_limiter = get_daily_rate_limiter()
     custom_instructions = render_config_expander(settings, MAPPINGS_FILE, clear_results)
     stepper_slot = st.empty()
-    po_number, expected_date = render_step1_po_details()
-    input_type, uploaded_file_obj, text_input = render_step2_order_input(clear_results)
+    has_results = st.session_state.processed_df is not None
+    if has_results:
+        with st.expander("Steps 1 & 2 · PO Details & Order Source (Edit / Re-run)", expanded=False):
+            po_number, expected_date = render_step1_po_details()
+            input_type, uploaded_file_obj, text_input = render_step2_order_input(clear_results)
+            col_process, col_debug = st.columns([3, 1])
+            with col_process:
+                process_clicked = st.button(
+                    "Process Order & Generate CSV", type="primary", width="stretch"
+                )
+            with col_debug:
+                debug_mode = st.toggle("Debug Mode", help="Show raw JSON output from the AI")
+    else:
+        po_number, expected_date = render_step1_po_details()
+        input_type, uploaded_file_obj, text_input = render_step2_order_input(clear_results)
+        st.write("")
+        col_process, col_debug = st.columns([3, 1])
+        with col_process:
+            process_clicked = st.button(
+                "Process Order & Generate CSV", type="primary", width="stretch"
+            )
+        with col_debug:
+            debug_mode = st.toggle("Debug Mode", help="Show raw JSON output from the AI")
 
     has_order_input = bool(uploaded_file_obj) or bool(text_input.strip())
     with stepper_slot:
@@ -339,15 +360,6 @@ def main() -> None:
             has_order_input=has_order_input,
             has_results=st.session_state.processed_df is not None,
         )
-
-    st.write("")
-    col_process, col_debug = st.columns([3, 1])
-    with col_process:
-        process_clicked = st.button(
-            "🚀 Process Order & Generate CSV", type="primary", width="stretch"
-        )
-    with col_debug:
-        debug_mode = st.toggle("🐞 Debug Mode", help="Show raw JSON output from the AI")
 
     if process_clicked:
         _handle_process_order(
@@ -365,6 +377,8 @@ def main() -> None:
             banner_slot,
             daily_limiter,
         )
+        if st.session_state.processed_df is not None:
+            st.rerun()
 
     expected_date_str = expected_date.strftime("%m/%d/%Y") if expected_date else None
     render_step3_results(
@@ -379,7 +393,7 @@ def main() -> None:
             daily_limiter=daily_limiter,
         )
     )
-    render_session_audit_log()
+    render_session_export_history()
     render_footer()
 
 

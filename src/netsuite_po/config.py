@@ -18,9 +18,9 @@ __all__ = [
     "AppSettings",
     "SecretsSyntaxError",
     "get_secret",
-    "load_combo_splits",
+    "load_split_rules",
     "load_settings",
-    "parse_combo_splits",
+    "parse_split_rules",
     "require_authentication",
 ]
 
@@ -92,7 +92,7 @@ def _parse_single_combo_entry(entry: Any) -> ComboSplitRule | None:
         return None
 
 
-def parse_combo_splits(raw_config: Any) -> list[ComboSplitRule]:
+def parse_split_rules(raw_config: Any) -> list[ComboSplitRule]:
     """Normalize combo-split configuration from JSON string, list, or dict."""
     rules: list[ComboSplitRule] = []
     for entry in _normalize_combo_entries(raw_config):
@@ -102,7 +102,7 @@ def parse_combo_splits(raw_config: Any) -> list[ComboSplitRule]:
     return rules
 
 
-def _read_combo_splits_file(file_path: Path | str | None) -> list[ComboSplitRule]:
+def _read_split_rules_file(file_path: Path | str | None) -> list[ComboSplitRule]:
     if file_path is None:
         return []
     path = Path(file_path)
@@ -110,25 +110,25 @@ def _read_combo_splits_file(file_path: Path | str | None) -> list[ComboSplitRule
         return []
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
-        return parse_combo_splits(data)
+        return parse_split_rules(data)
     except Exception:
         return []
 
 
-def load_combo_splits(
+def load_split_rules(
     secret_config: Any = None,
     local_path: Path | str | None = None,
     *,
     fallback_path: Path | str | None = None,
 ) -> list[ComboSplitRule]:
-    """Load combo split rules from secrets, then local combo_splits.json, then example fallback."""
-    rules = parse_combo_splits(secret_config)
+    """Load combo split rules from secrets, then local split_rules.json, then example fallback."""
+    rules = parse_split_rules(secret_config)
     if rules:
         return rules
 
     if local_path is not None and Path(local_path).exists():
-        return _read_combo_splits_file(local_path)
-    return _read_combo_splits_file(fallback_path)
+        return _read_split_rules_file(local_path)
+    return _read_split_rules_file(fallback_path)
 
 
 def _clean_optional_str(value: Any) -> str | None:
@@ -150,7 +150,7 @@ class AppSettings:
     github_data_branch: str | None = None
     app_password: str | None = None
     company_name: str = ""
-    combo_splits: list[ComboSplitRule] = field(default_factory=list)
+    split_rules: list[ComboSplitRule] = field(default_factory=list)
 
     @property
     def effective_data_repo(self) -> str | None:
@@ -173,12 +173,12 @@ class AppSettings:
 
 def load_settings(
     *,
-    combo_splits_path: Path | str | None = None,
-    combo_splits_fallback_path: Path | str | None = None,
+    split_rules_path: Path | str | None = None,
+    split_rules_fallback_path: Path | str | None = None,
     secrets_source: Any | None = None,
 ) -> AppSettings:
     """Load all application settings from Streamlit secrets and optional local config."""
-    raw_combo = get_secret("COMBO_SPLITS", None, secrets_source=secrets_source)
+    raw_combo = get_secret("SPLIT_RULES", None, secrets_source=secrets_source)
     return AppSettings(
         gemini_api_key=_clean_optional_str(
             get_secret("GEMINI_API_KEY", None, secrets_source=secrets_source)
@@ -206,9 +206,9 @@ def load_settings(
             get_secret("COMPANY_NAME", "", secrets_source=secrets_source)
         )
         or "",
-        combo_splits=load_combo_splits(
+        split_rules=load_split_rules(
             raw_combo,
-            local_path=combo_splits_path,
-            fallback_path=combo_splits_fallback_path,
+            local_path=split_rules_path,
+            fallback_path=split_rules_fallback_path,
         ),
     )
