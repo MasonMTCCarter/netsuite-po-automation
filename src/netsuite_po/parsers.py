@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import csv
 import io
 from dataclasses import dataclass
 from pathlib import Path
@@ -42,9 +43,47 @@ def parse_text_input(raw_text: str) -> ParsedInput:
     )
 
 
+_CSV_ENCODINGS: tuple[str, ...] = ("utf-8-sig", "cp1252", "latin-1")
+
+
+def _decode_csv_bytes(file_bytes: bytes) -> str:
+    for encoding in _CSV_ENCODINGS:
+        try:
+            return file_bytes.decode(encoding)
+        except UnicodeDecodeError:
+            continue
+    raise FileParseError("Failed to decode the CSV file with supported encodings.")
+
+
+def _split_csv_preamble(text: str) -> tuple[list[str], str]:
+    rows = list(csv.reader(io.StringIO(text)))
+    if not rows:
+        return [], ""
+    header_idx = next(
+        (idx for idx, row in enumerate(rows) if sum(1 for cell in row if cell.strip()) >= 2),
+        None,
+    )
+    if header_idx is None or header_idx == 0:
+        return [], text
+
+    preamble_lines = [
+        ", ".join(cell.strip() for cell in row if cell.strip())
+        for row in rows[:header_idx]
+        if any(cell.strip() for cell in row)
+    ]
+    buf = io.StringIO()
+    csv.writer(buf, lineterminator="\n").writerows(rows[header_idx:])
+    return preamble_lines, buf.getvalue()
+
+
 def _parse_csv(file_bytes: bytes) -> str:
+    decoded_text = _decode_csv_bytes(file_bytes)
+    if not decoded_text.strip():
+        raise FileParseError("The uploaded CSV file is empty.")
+
+    preamble_lines, table_text = _split_csv_preamble(decoded_text)
     try:
-        csv_df = pd.read_csv(io.BytesIO(file_bytes))
+        csv_df = pd.read_csv(io.StringIO(table_text), keep_default_na=False)
     except pd.errors.EmptyDataError as exc:
         raise FileParseError("The uploaded CSV file is empty.") from exc
     except Exception as exc:
@@ -55,12 +94,16 @@ def _parse_csv(file_bytes: bytes) -> str:
     if csv_df.empty and len(csv_df.columns) == 0:
         raise FileParseError("The uploaded CSV file contains no data.")
 
-    return f"Document Content (CSV Table):\n{csv_df.to_csv(index=False)}"
+    table_csv = csv_df.to_csv(index=False)
+    if preamble_lines:
+        preamble_block = "\n".join(preamble_lines)
+        return f"Document Content (CSV Table):\n{preamble_block}\n\n{table_csv}"
+    return f"Document Content (CSV Table):\n{table_csv}"
 
 
 def _parse_html_tables(file_bytes: bytes) -> str:
     html_text = file_bytes.decode("utf-8", errors="replace")
-    html_dfs = pd.read_html(io.StringIO(html_text))
+    html_dfs = pd.read_html(io.StringIO(html_text), keep_default_na=False)
     if not html_dfs:
         raise FileParseError("No HTML tables were found in the uploaded file.")
     tables_text = [
@@ -75,7 +118,8 @@ def _parse_excel(file_bytes: bytes, file_ext: str) -> str:
     try:
         with pd.ExcelFile(io.BytesIO(file_bytes), engine=engine) as xls:
             sheets_text = [
-                f"--- Sheet: {sheet_name} ---\n{pd.read_excel(xls, sheet_name=sheet_name).to_csv(index=False)}"
+                f"--- Sheet: {sheet_name} ---\n"
+                f"{pd.read_excel(xls, sheet_name=sheet_name, keep_default_na=False).to_csv(index=False)}"
                 for sheet_name in xls.sheet_names
             ]
         if not sheets_text:

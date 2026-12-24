@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import json
 from types import SimpleNamespace
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 import pytest
+from google.genai import types
 
 from netsuite_po.gemini_client import (
     DEFAULT_MODEL_CHAIN,
@@ -190,3 +191,13 @@ def test_extract_order_falls_back_on_max_tokens_truncation_and_500():
     assert len(client.last_fallback_notes) == 2
     assert "MAX_TOKENS" in client.last_fallback_notes[0]
     assert "500" in client.last_fallback_notes[1]
+
+
+def test_default_client_passes_http_timeout_options():
+    with patch("netsuite_po.gemini_client.genai.Client") as mock_client_cls:
+        GeminiClient(api_key="test")
+
+    mock_client_cls.assert_called_once_with(
+        api_key="test",
+        http_options=types.HttpOptions(timeout=30_000),
+    )

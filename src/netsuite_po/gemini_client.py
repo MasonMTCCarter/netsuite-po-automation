@@ -193,8 +193,16 @@ class GeminiClient:
         retry_attempts: int = 3,
         retry_wait_min: float = 2.0,
         retry_wait_max: float = 10.0,
+        timeout_ms: int = 30_000,
     ) -> None:
-        self._client = client if client is not None else genai.Client(api_key=api_key)
+        self._client = (
+            client
+            if client is not None
+            else genai.Client(
+                api_key=api_key,
+                http_options=types.HttpOptions(timeout=timeout_ms),
+            )
+        )
         self.models: tuple[str, ...] = tuple(models)
         self.quick_edit_models: tuple[str, ...] = tuple(quick_edit_models)
         if not self.models or not self.quick_edit_models:

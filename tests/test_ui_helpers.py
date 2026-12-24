@@ -144,3 +144,93 @@ def test_rate_limiter_enforces_session_and_daily_caps_with_day_rollover() -> Non
         True,
         None,
     )
+
+
+def test_render_order_data_editor_sets_non_negative_cost_price(monkeypatch) -> None:
+    """Regression test for D14: Cost Price NumberColumn must enforce min_value=0.0."""
+    from contextlib import nullcontext
+
+    import pandas as pd
+
+    from netsuite_po import ui
+
+    captured: dict[str, object] = {}
+
+    def fake_data_editor(_data, **kwargs):
+        captured.update(kwargs)
+        return pd.DataFrame()
+
+    monkeypatch.setattr(ui.st, "container", lambda **_kw: nullcontext())
+    monkeypatch.setattr(ui.st, "markdown", lambda *_a, **_kw: None)
+    monkeypatch.setattr(ui.st, "data_editor", fake_data_editor)
+
+    sample_df = pd.DataFrame([{"Qty": 1, "Cost Price": 2.5, "Amount": 2.5, "Confidence Score": 1.0}])
+    ui._render_order_data_editor(sample_df, "order_data_editor_test")
+
+    cost_col = captured["column_config"]["Cost Price"]
+    assert cost_col["type_config"]["min_value"] == 0.0
+
+
+def test_drop_blank_editor_rows_removes_empty_and_keeps_partial() -> None:
+    """Regression test for D15: drop all-empty rows while preserving partially filled rows."""
+    import pandas as pd
+
+    from netsuite_po.ui import _drop_blank_editor_rows
+
+    df = pd.DataFrame(
+        [
+            {
+                "Line Item": "Widget",
+                "Manufacturer Part Number": "W-1",
+                "Item Description": "Standard widget",
+                "PR #": "100",
+                "Qty": 2.0,
+                "Cost Price": 5.0,
+            },
+            {
+                "Line Item": "",
+                "Manufacturer Part Number": None,
+                "Item Description": "   ",
+                "PR #": float("nan"),
+                "Qty": None,
+                "Cost Price": float("nan"),
+            },
+            {
+                "Line Item": None,
+                "Manufacturer Part Number": "PART-ONLY",
+                "Item Description": "",
+                "PR #": "",
+                "Qty": None,
+                "Cost Price": None,
+            },
+        ]
+    )
+
+    cleaned = _drop_blank_editor_rows(df)
+    assert len(cleaned) == 2
+    assert list(cleaned["Manufacturer Part Number"]) == ["W-1", "PART-ONLY"]
+
+
+def test_format_order_total_uses_rounded_amount_sum() -> None:
+    """Regression test for M01: KPI total sums rounded Amount values with ROUND_HALF_UP."""
+    import pandas as pd
+
+    from netsuite_po.ui import _format_order_total
+
+    df_with_amount = pd.DataFrame(
+        [
+            {"Qty": 1, "Cost Price": 0.004, "Amount": 0.00},
+            {"Qty": 1, "Cost Price": 0.004, "Amount": 0.00},
+            {"Qty": 1, "Cost Price": 0.004, "Amount": 0.00},
+        ]
+    )
+    assert _format_order_total(df_with_amount) == "$0.00"
+
+    df_without_amount = pd.DataFrame(
+        [
+            {"Qty": 1, "Cost Price": 0.004},
+            {"Qty": 1, "Cost Price": 0.004},
+            {"Qty": 1, "Cost Price": 0.004},
+        ]
+    )
+    assert _format_order_total(df_without_amount) == "$0.00"

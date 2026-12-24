@@ -179,7 +179,7 @@ def test_recalculate_amounts_after_manual_edits():
     original_amounts = df["Amount"].tolist()
 
     recalc = recalculate_amounts(df)
-    assert recalc["Amount"].tolist() == [59.98, 10.0]
+    assert recalc["Amount"].tolist() == [59.99, 10.0]
     # Input DataFrame must not be mutated
     assert df["Amount"].tolist() == original_amounts
 
@@ -404,3 +404,163 @@ def test_validate_export_dataframe_catches_zero_cost_blank_mpn_missing_po_and_un
         "unmapped_pr",
         "duplicate_mpn",
     }
+
+
+# ---------------------------------------------------------------------------
+# Audit Remediation Regression Tests (D03, D07, D08, D09, D10, D11, D12, D17, D20)
+# ---------------------------------------------------------------------------
+@pytest.mark.parametrize(
+    "prefix",
+    ["\n", "\x0b", "\x0c", "\x00", "\u00a0", "\ufeff", "\u200b"],
+)
+def test_sanitize_dataframe_strips_control_and_invisible_prefixes_idempotently(prefix: str):
+    df = pd.DataFrame({"A": [f"{prefix}=SUM(A1:A2)", f"{prefix}+1", "benign text"]})
+    once = sanitize_dataframe(df)
+    twice = sanitize_dataframe(once)
+    assert once is not None and twice is not None
+    assert once["A"].tolist() == [" =SUM(A1:A2)", " +1", "benign text"]
+    pd.testing.assert_frame_equal(once, twice)
+
+
+def test_split_combo_pr_rows_uses_token_boundaries():
+    rules = [ComboSplitRule(patterns=["100-1/2"], targets=["100-1", "100-2"])]
+    df = pd.DataFrame(
+        [
+            {"Line Item": "1", "PR #": "Job 100-1/20", "Qty": 2.0, "Cost Price": 10.0},
+            {"Line Item": "2", "PR #": "Job 100-1/2", "Qty": 2.0, "Cost Price": 10.0},
+        ]
+    )
+    out_df, has_indivisible = split_combo_pr_rows(df, combo_rules=rules)
+    assert has_indivisible is False
+    assert out_df is not None
+    assert out_df["PR #"].tolist() == ["Job 100-1/20", "Job 100-1", "Job 100-2"]
+    assert out_df["Line Item"].tolist() == ["1", "2A", "2B"]
+
+
+def test_split_combo_pr_rows_flags_multi_pr_reference_for_manual_split():
+    rules = [ComboSplitRule(patterns=["100-1/2"], targets=["100-1", "100-2"])]
+    df = pd.DataFrame(
+        [
+            {
+                "Line Item": "1",
+                "PR #": "100-1/2 & 200-2",
+                "Customer/Project": "",
+                "Custom WBS Task": "",
+                "Qty": 4.0,
+                "Cost Price": 10.0,
+                "Amount": 40.0,
+                "Confidence Score": 0.95,
+            }
+        ]
+    )
+    out_df, has_indivisible = split_combo_pr_rows(df, combo_rules=rules)
+    assert has_indivisible is True
+    assert out_df is not None
+    assert len(out_df) == 1
+    assert out_df.iloc[0]["Customer/Project"] == "⚠️ MANUAL SPLIT REQ"
+    assert out_df.iloc[0]["Custom WBS Task"] == "⚠️ MANUAL SPLIT REQ"
+
+
+def test_pr_boundary_blocks_underscore_suffix_leakage():
+    mappings = {"PR-100": {"Customer/Project": "Proj", "Custom WBS Task": "WBS"}}
+    df = pd.DataFrame(
+        [
+            {"PR #": "PR-100", "Customer/Project": "", "Custom WBS Task": ""},
+            {"PR #": "PR-100_X", "Customer/Project": "", "Custom WBS Task": ""},
+        ]
+    )
+    mapped = apply_pr_mappings(df, mappings)
+    assert mapped is not None
+    assert mapped.iloc[0]["Customer/Project"] == "Proj"
+    assert mapped.iloc[1]["Customer/Project"] == ""
+    unmapped = find_unmapped_pr_rows(df, mappings.keys())
+    assert unmapped["PR #"].tolist() == ["PR-100_X"]
+
+
+def test_decimal_round_half_up_currency_consistency():
+    from netsuite_po.transforms import _expand_combo_row
+
+    # recalculate_amounts
+    recalc = recalculate_amounts(
+        pd.DataFrame(
+            [
+                {"Qty": 1.0, "Cost Price": 1.005, "Amount": 0.0},
+                {"Qty": 3.0, "Cost Price": 0.335, "Amount": 0.0},
+            ]
+        )
+    )
+    assert recalc["Amount"].tolist() == [1.01, 1.01]
+
+    # consolidate_split_items
+    merged = consolidate_split_items(
+        pd.DataFrame(
+            [
+                {
+                    "Line Item": "1",
+                    "Manufacturer Part Number": "M1",
+                    "PR #": "100",
+                    "Qty": 0.5,
+                    "Cost Price": 1.005,
+                    "Amount": 0.5,
+                },
+                {
+                    "Line Item": "1",
+                    "Manufacturer Part Number": "M1",
+                    "PR #": "100",
+                    "Qty": 0.5,
+                    "Cost Price": 1.005,
+                    "Amount": 0.5,
+                },
+                {
+                    "Line Item": "2",
+                    "Manufacturer Part Number": "M2",
+                    "PR #": "100",
+                    "Qty": 1.0,
+                    "Cost Price": 0.335,
+                    "Amount": 0.34,
+                },
+                {
+                    "Line Item": "2",
+                    "Manufacturer Part Number": "M2",
+                    "PR #": "100",
+                    "Qty": 2.0,
+                    "Cost Price": 0.335,
+                    "Amount": 0.67,
+                },
+            ]
+        )
+    )
+    assert merged["Amount"].tolist() == [1.01, 1.01]
+
+    # _expand_combo_row
+    row_a = pd.Series({"Line Item": "1", "PR #": "100-1/2", "Qty": 2.0, "Cost Price": 1.005})
+    row_b = pd.Series({"Line Item": "2", "PR #": "100-1/2", "Qty": 6.0, "Cost Price": 0.335})
+    exp_a = _expand_combo_row(row_a, 1, "100-1/2", ["100-1", "100-2"])
+    exp_b = _expand_combo_row(row_b, 2, "100-1/2", ["100-1", "100-2"])
+    assert [r["Amount"] for r in exp_a] == [1.01, 1.01]
+    assert [r["Amount"] for r in exp_b] == [1.01, 1.01]
+
+
+def test_validate_export_dataframe_nonpositive_qty_and_subcent_cost_guard():
+    from netsuite_po.transforms import validate_export_dataframe
+
+    df = pd.DataFrame(
+        [
+            {"Qty": 0.0, "Cost Price": 5.0, "Amount": 0.0, "Manufacturer Part Number": "M1"},
+            {"Qty": -2.0, "Cost Price": 5.0, "Amount": -10.0, "Manufacturer Part Number": "M2"},
+            {"Qty": -3.0, "Cost Price": -5.0, "Amount": 15.0, "Manufacturer Part Number": "M3"},
+            {"Qty": 1.0, "Cost Price": 0.0025, "Amount": 0.0, "Manufacturer Part Number": "M4"},
+        ]
+    )
+    issues = validate_export_dataframe(df, po_number="PO-1")
+    by_code = {i["code"]: i for i in issues}
+    assert "nonpositive_qty_rows" in by_code
+    assert by_code["nonpositive_qty_rows"]["level"] == "warning"
+    assert by_code["nonpositive_qty_rows"]["row_count"] == 3
+
+    # D12 guard: 1 * 0.0025 must NOT trigger zero_cost_rows
+    subcent_only = pd.DataFrame(
+        [{"Qty": 1.0, "Cost Price": 0.0025, "Amount": 0.0, "Manufacturer Part Number": "M4"}]
+    )
+    subcent_issues = validate_export_dataframe(subcent_only, po_number="PO-1")
+    assert all(i["code"] != "zero_cost_rows" for i in subcent_issues)

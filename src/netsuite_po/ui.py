@@ -7,6 +7,7 @@ import io
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import date, datetime
+from decimal import ROUND_HALF_UP, Decimal
 from pathlib import Path
 from typing import Any
 
@@ -44,6 +45,7 @@ __all__ = [
     "BASE_CSS",
     "LIGHT_VARS",
     "Step3Context",
+    "_drop_blank_editor_rows",
     "_has_pending_editor_changes",
     "_parse_mappings_editor_df",
     "build_header_html",
@@ -602,7 +604,7 @@ def _render_order_data_editor(synced_df: pd.DataFrame, editor_key: str) -> pd.Da
 
         column_config = {
             "Qty": st.column_config.NumberColumn("Qty", min_value=0, step=1),
-            "Cost Price": st.column_config.NumberColumn("Cost Price", format="$%.2f"),
+            "Cost Price": st.column_config.NumberColumn("Cost Price", min_value=0.0, format="$%.2f"),
             "Amount": st.column_config.NumberColumn("Amount", format="$%.2f", disabled=True),
             "Confidence Score": st.column_config.NumberColumn(
                 "Confidence Score", format="%.2f", disabled=True
@@ -620,13 +622,50 @@ def _render_order_data_editor(synced_df: pd.DataFrame, editor_key: str) -> pd.Da
         )
 
 
+_EDITOR_BLANK_CHECK_COLUMNS = (
+    "Line Item",
+    "Manufacturer Part Number",
+    "Item Description",
+    "PR #",
+    "Qty",
+    "Cost Price",
+)
+
+
+def _cell_has_value(value: Any) -> bool:
+    if value is None or pd.isna(value):
+        return False
+    return bool(str(value).strip())
+
+
+def _drop_blank_editor_rows(df: pd.DataFrame) -> pd.DataFrame:
+    """Drop rows where every user-editable field is empty, None, NaN, or whitespace."""
+    cols = [col for col in _EDITOR_BLANK_CHECK_COLUMNS if col in df.columns]
+    if df.empty or not cols:
+        return df.copy()
+    has_data = df[cols].map(_cell_has_value).any(axis=1)
+    return df.loc[has_data].reset_index(drop=True)
+
+
+def _to_rounded_decimal(value: Any) -> Decimal:
+    numeric = pd.to_numeric(value, errors="coerce")
+    if pd.isna(numeric):
+        return Decimal("0.00")
+    return Decimal(str(numeric)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+
+
 def _format_order_total(live_df: pd.DataFrame) -> str:
     try:
-        total_val = (
-            pd.to_numeric(live_df["Qty"], errors="coerce").fillna(0.0)
-            * pd.to_numeric(live_df["Cost Price"], errors="coerce").fillna(0.0)
-        ).sum()
-        return f"${total_val:,.2f}"
+        if "Amount" in live_df.columns:
+            total = sum((_to_rounded_decimal(v) for v in live_df["Amount"]), Decimal("0.00"))
+        else:
+            qty = pd.to_numeric(live_df["Qty"], errors="coerce").fillna(0.0)
+            cost = pd.to_numeric(live_df["Cost Price"], errors="coerce").fillna(0.0)
+            total = sum(
+                (_to_rounded_decimal(q * c) for q, c in zip(qty, cost, strict=False)),
+                Decimal("0.00"),
+            )
+        return f"${total:,.2f}"
     except Exception:
         return "N/A"
 
@@ -711,6 +750,7 @@ def _render_step3_fragment(ctx: Step3Context) -> None:
 
     editor_key = f"order_data_editor_{st.session_state.get('editor_version', 0)}"
     edited_df = _render_order_data_editor(synced_df, editor_key)
+    edited_df = _drop_blank_editor_rows(edited_df)
 
     live_df = recalculate_amounts(edited_df)
     live_df = apply_pr_mappings(live_df, st.session_state.pr_mappings)

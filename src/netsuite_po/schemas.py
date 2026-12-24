@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import math
+import re
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
@@ -21,6 +23,18 @@ NETSUITE_BASE_COLUMNS: list[str] = [
 ]
 
 
+_CURRENCY_PREFIX_RE = re.compile(r"^(?:USD|CAD|EUR|GBP)\b\s*", re.IGNORECASE)
+_CURRENCY_SUFFIX_RE = re.compile(r"\s*\b(?:USD|CAD|EUR|GBP)$", re.IGNORECASE)
+_CURRENCY_SYMBOLS_TRANS = str.maketrans("", "", "$£€¥,")
+
+
+def _strip_currency(raw: str) -> str:
+    cleaned = raw.translate(_CURRENCY_SYMBOLS_TRANS).strip()
+    cleaned = _CURRENCY_PREFIX_RE.sub("", cleaned)
+    cleaned = _CURRENCY_SUFFIX_RE.sub("", cleaned)
+    return cleaned.strip()
+
+
 def _coerce_float(value: Any, *, default: float | None = 0.0) -> float | None:
     """Strictly coerce numeric inputs (including currency/comma strings) into floats."""
     if value is None:
@@ -30,15 +44,16 @@ def _coerce_float(value: Any, *, default: float | None = 0.0) -> float | None:
     if isinstance(value, (int, float)):
         return float(value)
     if isinstance(value, str):
-        cleaned = value.strip().replace(",", "").replace("$", "")
-        if not cleaned:
+        if not value.strip():
             return default
-        return float(cleaned)
+        return float(_strip_currency(value))
     raise ValueError(f"Cannot coerce {value!r} to float.")
 
 
 def _coerce_str(value: Any) -> str:
     if value is None:
+        return ""
+    if isinstance(value, float) and math.isnan(value):
         return ""
     return str(value)
 

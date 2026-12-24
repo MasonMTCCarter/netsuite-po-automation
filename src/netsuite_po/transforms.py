@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Iterable, Mapping, Sequence
+from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from typing import Any
 
 import pandas as pd
@@ -11,8 +12,32 @@ import pandas as pd
 from netsuite_po.config import parse_combo_splits
 from netsuite_po.schemas import NETSUITE_BASE_COLUMNS, ComboSplitRule, QuickEditCommand
 
-FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
+FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r", "\n")
+_LEADING_STRIP_CHARS = (
+    " \x00\n\r\t\x0b\x0c\u00a0\ufeff\u200b\u200c\u200d\u200e\u200f\u2028\u2029\u2060"
+)
+_CURRENCY_CENT = Decimal("0.01")
 NUMERIC_COLUMNS = ("Qty", "Cost Price", "Amount", "Confidence Score")
+
+
+def _to_decimal(value: Any, default: str = "0") -> Decimal:
+    """Convert a numeric-like value to Decimal via str() without float rounding artifacts."""
+    if value is None or (isinstance(value, float) and pd.isna(value)):
+        return Decimal(default)
+    try:
+        return Decimal(str(value))
+    except (InvalidOperation, ValueError):
+        return Decimal(default)
+
+
+def _round_currency(value: Decimal) -> float:
+    """Quantize a Decimal amount to cents using ROUND_HALF_UP."""
+    return float(value.quantize(_CURRENCY_CENT, rounding=ROUND_HALF_UP))
+
+
+def _calc_line_amount(qty: Any, cost: Any) -> float:
+    """Calculate rounded line amount (Qty * Cost Price) using Decimal ROUND_HALF_UP."""
+    return _round_currency(_to_decimal(qty) * _to_decimal(cost))
 
 
 def coerce_numeric_columns(df: pd.DataFrame) -> pd.DataFrame:
@@ -44,7 +69,7 @@ def recalculate_amounts(df: pd.DataFrame) -> pd.DataFrame:
         cost = pd.to_numeric(result["Cost Price"], errors="coerce").fillna(0.0)
         result["Qty"] = qty
         result["Cost Price"] = cost
-        result["Amount"] = (qty * cost).round(2)
+        result["Amount"] = [_calc_line_amount(q, c) for q, c in zip(qty, cost, strict=False)]
     return result
 
 
@@ -84,11 +109,9 @@ def consolidate_split_items(df: pd.DataFrame) -> pd.DataFrame:
 
         if merge_key in key_to_idx:
             existing = merged_rows[key_to_idx[merge_key]]
-            existing["Qty"] = float(existing.get("Qty", 0.0)) + float(row.get("Qty", 0.0))
-            existing["Amount"] = round(
-                float(existing.get("Amount", 0.0)) + float(row.get("Amount", 0.0)),
-                2,
-            )
+            merged_qty = _to_decimal(existing.get("Qty", 0.0)) + _to_decimal(row.get("Qty", 0.0))
+            existing["Qty"] = float(merged_qty)
+            existing["Amount"] = _calc_line_amount(merged_qty, existing.get("Cost Price", 0.0))
             if "Confidence Score" in existing and "Confidence Score" in row:
                 existing["Confidence Score"] = min(
                     float(existing["Confidence Score"]),
@@ -101,16 +124,27 @@ def consolidate_split_items(df: pd.DataFrame) -> pd.DataFrame:
     return pd.DataFrame(merged_rows, columns=original_cols).reset_index(drop=True)
 
 
+def _compile_combo_pattern(pattern: str) -> re.Pattern[str]:
+    """Compile a boundary-aware regex for a combo PR token."""
+    return re.compile(r"(?<![A-Za-z0-9_-])" + re.escape(pattern) + r"(?![A-Za-z0-9_/-])")
+
+
 def _find_combo_rule(
     pr_str: str,
     rules: Sequence[ComboSplitRule],
 ) -> tuple[str, list[str]] | None:
-    """Return the first (pattern, targets) matching pr_str, or None."""
+    """Return the first (pattern, targets) matching pr_str on token boundaries, or None."""
     for rule in rules:
         for pattern in rule.patterns:
-            if pattern in pr_str:
+            if _compile_combo_pattern(pattern).search(pr_str):
                 return pattern, rule.targets
     return None
+
+
+def _has_extra_pr_references(pr_str: str, matched_pattern: str) -> bool:
+    """Return True if pr_str contains additional PR references outside matched_pattern."""
+    remainder = _compile_combo_pattern(matched_pattern).sub(" ", pr_str, count=1)
+    return bool(re.search(r"\d", remainder))
 
 
 def _expand_combo_row(
@@ -121,20 +155,21 @@ def _expand_combo_row(
 ) -> list[pd.Series]:
     """Expand a divisible combo PR row into one suffixed row per target PR."""
     qty_val = float(row.get("Qty", 1.0))
-    cost_val = float(row.get("Cost Price", 0.0))
+    cost_val = row.get("Cost Price", 0.0)
     split_qty = int(qty_val / len(matched_targets))
-    split_amount = round(float(split_qty) * cost_val, 2)
+    split_amount = _calc_line_amount(split_qty, cost_val)
 
     line_base = str(row.get("Line Item", row_pos))
     clean_digits = "".join(c for c in line_base if c.isdigit())
     base_number = clean_digits if clean_digits else str(row_pos)
     pr_str = str(row.get("PR #", ""))
+    combo_re = _compile_combo_pattern(matched_pattern)
 
     expanded: list[pd.Series] = []
     for idx_t, target_pr in enumerate(matched_targets):
         split_row = row.copy()
         split_row["Line Item"] = f"{base_number}{chr(ord('A') + idx_t)}"
-        split_row["PR #"] = pr_str.replace(matched_pattern, target_pr)
+        split_row["PR #"] = combo_re.sub(lambda _, t=target_pr: t, pr_str, count=1)
         split_row["Qty"] = split_qty
         split_row["Amount"] = split_amount
         expanded.append(split_row)
@@ -166,14 +201,19 @@ def split_combo_pr_rows(
     has_indivisible = False
 
     for row_pos, (_, row) in enumerate(df.iterrows(), start=1):
-        match = _find_combo_rule(str(row.get("PR #", "")), rules)
+        pr_str = str(row.get("PR #", ""))
+        match = _find_combo_rule(pr_str, rules)
         if match is None:
             new_rows.append(row.copy())
             continue
 
         matched_pattern, matched_targets = match
         qty_val = float(row.get("Qty", 1.0))
-        if qty_val > 0 and qty_val % len(matched_targets) == 0:
+        if (
+            not _has_extra_pr_references(pr_str, matched_pattern)
+            and qty_val > 0
+            and qty_val % len(matched_targets) == 0
+        ):
             new_rows.extend(_expand_combo_row(row, row_pos, matched_pattern, matched_targets))
         else:
             has_indivisible = True
@@ -183,8 +223,8 @@ def split_combo_pr_rows(
 
 
 def _compile_pr_key_pattern(key: str) -> re.Pattern[str]:
-    """Compile a hyphen-aware boundary regex so base key '100' never matches '100-99'."""
-    return re.compile(r"(?<![A-Za-z0-9-])" + re.escape(key) + r"(?![A-Za-z0-9-])", re.IGNORECASE)
+    """Compile a boundary-aware regex so base key '100' never matches '100-99' or '100_X'."""
+    return re.compile(r"(?<![A-Za-z0-9_-])" + re.escape(key) + r"(?![A-Za-z0-9_-])", re.IGNORECASE)
 
 
 def _has_warning_flag(row: pd.Series) -> bool:
@@ -337,11 +377,11 @@ def apply_quick_edit(
 
 
 def build_pr_regex(mapping_keys: Iterable[str]) -> str:
-    """Build an escaped, hyphen-aware boundary regex for matching PR mapping keys."""
+    """Build an escaped, boundary-aware regex for matching PR mapping keys."""
     escaped = [re.escape(k) for k in sorted((k for k in mapping_keys if k), key=len, reverse=True)]
     if not escaped:
         return ""
-    return r"(?<![A-Za-z0-9-])(?:" + "|".join(escaped) + r")(?![A-Za-z0-9-])"
+    return r"(?<![A-Za-z0-9_-])(?:" + "|".join(escaped) + r")(?![A-Za-z0-9_-])"
 
 
 def find_unmapped_pr_rows(df: pd.DataFrame, mapping_keys: Iterable[str]) -> pd.DataFrame:
@@ -403,6 +443,21 @@ def _check_zero_cost_rows(df: pd.DataFrame) -> dict[str, Any] | None:
         "zero_cost_rows",
         f"{zero_cost_count} row(s) have a $0.00 (or negative) Cost Price.",
         zero_cost_count,
+    )
+
+
+def _check_nonpositive_qty_rows(df: pd.DataFrame) -> dict[str, Any] | None:
+    if "Qty" not in df.columns:
+        return None
+    qtys = pd.to_numeric(df["Qty"], errors="coerce").fillna(0.0)
+    bad_qty_count = int((qtys <= 0.0).sum())
+    if bad_qty_count <= 0:
+        return None
+    return _make_issue(
+        "warning",
+        "nonpositive_qty_rows",
+        f"{bad_qty_count} row(s) have a zero or negative Qty.",
+        bad_qty_count,
     )
 
 
@@ -488,6 +543,7 @@ def validate_export_dataframe(
     checks = (
         _check_indivisible_splits(df),
         _check_zero_cost_rows(df),
+        _check_nonpositive_qty_rows(df),
         _check_blank_mpns(df),
         _check_missing_po(df, po_number),
         _check_unmapped_prs(df, mappings),
@@ -503,7 +559,7 @@ def sanitize_dataframe(df: pd.DataFrame | None) -> pd.DataFrame | None:
 
     def sanitize_cell(val: Any) -> Any:
         if isinstance(val, str):
-            cleaned_val = val.lstrip(" ")
+            cleaned_val = val.lstrip(_LEADING_STRIP_CHARS)
             if cleaned_val.startswith(FORMULA_PREFIXES):
                 return f" {cleaned_val}"
         return val

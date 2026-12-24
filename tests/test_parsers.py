@@ -71,3 +71,69 @@ def test_reject_empty_file_and_oversized_file():
     oversized = b"x" * (MAX_FILE_SIZE_BYTES + 1)
     with pytest.raises(FileParseError, match="10 MB"):
         parse_uploaded_file("huge.pdf", oversized)
+
+
+def test_parse_csv_with_preamble_preserves_metadata_and_all_columns():
+    csv_bytes = (
+        b"Vendor Export - Acme Corp\n"
+        b"Generated: 2026-01-15\n"
+        b"\n"
+        b"Line Item,MPN,Qty,Cost Price\n"
+        b"1,PREAMBLE-01,3,19.99\n"
+        b"2,PREAMBLE-02,1,5.00\n"
+    )
+    parsed = parse_uploaded_file("preamble.csv", csv_bytes)
+    assert parsed.text_content is not None
+    assert "Vendor Export - Acme Corp" in parsed.text_content
+    assert "Generated: 2026-01-15" in parsed.text_content
+    assert "Line Item,MPN,Qty,Cost Price" in parsed.text_content
+    assert "1,PREAMBLE-01,3,19.99" in parsed.text_content
+    assert "2,PREAMBLE-02,1,5.0" in parsed.text_content
+
+
+def test_parse_csv_cp1252_encoding_parses_cleanly():
+    csv_text = "Line Item,MPN,Item Description,Cost Price\n1,WIN-1,Adapter \u2013 Euro \u20ac,12.50\n"
+    parsed = parse_uploaded_file("legacy.csv", csv_text.encode("cp1252"))
+    assert parsed.text_content is not None
+    assert "WIN-1" in parsed.text_content
+    assert "Adapter \u2013 Euro \u20ac" in parsed.text_content
+
+
+def test_parse_csv_semicolon_delimited_preserved_verbatim():
+    csv_bytes = b"Line;Part;Qty;Notes\n1;SEMI-100;4;N/A\n"
+    parsed = parse_uploaded_file("semi.csv", csv_bytes)
+    assert parsed.text_content is not None
+    assert "Line;Part;Qty;Notes" in parsed.text_content
+    assert "1;SEMI-100;4;N/A" in parsed.text_content
+
+
+def test_parse_preserves_literal_na_across_csv_html_and_xlsx():
+    csv_parsed = parse_uploaded_file("na.csv", b"Line,MPN,Notes\n1,CSV-NA,N/A\n")
+    assert csv_parsed.text_content is not None
+    assert "N/A" in csv_parsed.text_content
+
+    html_xls = (
+        b"<html><body><table>"
+        b"<tr><th>Line</th><th>Part</th><th>Notes</th></tr>"
+        b"<tr><td>1</td><td>HTML-NA</td><td>N/A</td></tr>"
+        b"</table></body></html>"
+    )
+    html_parsed = parse_uploaded_file("na.xls", html_xls)
+    assert html_parsed.text_content is not None
+    assert "N/A" in html_parsed.text_content
+
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    assert ws is not None
+    ws.append(["Line", "MPN", "Notes"])
+    ws.append([1, "XLSX-NA", "N/A"])
+    buf = io.BytesIO()
+    wb.save(buf)
+    xlsx_parsed = parse_uploaded_file("na.xlsx", buf.getvalue())
+    assert xlsx_parsed.text_content is not None
+    assert "N/A" in xlsx_parsed.text_content
+
+
+def test_parse_csv_whitespace_only_raises_error():
+    with pytest.raises(FileParseError, match="empty"):
+        parse_uploaded_file("blank.csv", b"   \r\n\t\n")
