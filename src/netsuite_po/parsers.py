@@ -55,33 +55,51 @@ def _decode_csv_bytes(file_bytes: bytes) -> str:
     raise FileParseError("Failed to decode the CSV file with supported encodings.")
 
 
+def _decode_non_empty_csv(file_bytes: bytes) -> str:
+    """Decode CSV bytes using supported encodings and reject blank content."""
+    decoded_text = _decode_csv_bytes(file_bytes)
+    if not decoded_text.strip():
+        raise FileParseError("The uploaded CSV file is empty.")
+    return decoded_text
+
+
+def _is_csv_header_row(row: list[str]) -> bool:
+    """Return True when a CSV row contains at least two non-empty cells."""
+    return sum(1 for cell in row if cell.strip()) >= 2
+
+
+def _find_csv_header_index(rows: list[list[str]]) -> int | None:
+    """Return the first row index containing at least two non-empty cells."""
+    return next((idx for idx, row in enumerate(rows) if _is_csv_header_row(row)), None)
+
+
+def _join_non_empty_cells(row: list[str]) -> str:
+    """Join trimmed non-empty cells from a CSV row with ', '."""
+    return ", ".join(cell.strip() for cell in row if cell.strip())
+
+
+def _format_preamble_lines(preamble_rows: list[list[str]]) -> list[str]:
+    """Format non-empty CSV preamble rows as comma-separated metadata strings."""
+    raw_lines = [_join_non_empty_cells(row) for row in preamble_rows]
+    return [line for line in raw_lines if line]
+
+
 def _split_csv_preamble(text: str) -> tuple[list[str], str]:
     rows = list(csv.reader(io.StringIO(text)))
     if not rows:
         return [], ""
-    header_idx = next(
-        (idx for idx, row in enumerate(rows) if sum(1 for cell in row if cell.strip()) >= 2),
-        None,
-    )
+    header_idx = _find_csv_header_index(rows)
     if header_idx is None or header_idx == 0:
         return [], text
 
-    preamble_lines = [
-        ", ".join(cell.strip() for cell in row if cell.strip())
-        for row in rows[:header_idx]
-        if any(cell.strip() for cell in row)
-    ]
+    preamble_lines = _format_preamble_lines(rows[:header_idx])
     buf = io.StringIO()
     csv.writer(buf, lineterminator="\n").writerows(rows[header_idx:])
     return preamble_lines, buf.getvalue()
 
 
-def _parse_csv(file_bytes: bytes) -> str:
-    decoded_text = _decode_csv_bytes(file_bytes)
-    if not decoded_text.strip():
-        raise FileParseError("The uploaded CSV file is empty.")
-
-    preamble_lines, table_text = _split_csv_preamble(decoded_text)
+def _read_csv_dataframe(table_text: str) -> pd.DataFrame:
+    """Parse CSV table text into a DataFrame, raising FileParseError on empty or invalid input."""
     try:
         csv_df = pd.read_csv(io.StringIO(table_text), keep_default_na=False)
     except pd.errors.EmptyDataError as exc:
@@ -93,12 +111,23 @@ def _parse_csv(file_bytes: bytes) -> str:
 
     if csv_df.empty and len(csv_df.columns) == 0:
         raise FileParseError("The uploaded CSV file contains no data.")
+    return csv_df
 
+
+def _format_csv_document(preamble_lines: list[str], csv_df: pd.DataFrame) -> str:
+    """Serialize optional preamble metadata and CSV table into the prompt document string."""
     table_csv = csv_df.to_csv(index=False)
     if preamble_lines:
         preamble_block = "\n".join(preamble_lines)
         return f"Document Content (CSV Table):\n{preamble_block}\n\n{table_csv}"
     return f"Document Content (CSV Table):\n{table_csv}"
+
+
+def _parse_csv(file_bytes: bytes) -> str:
+    decoded_text = _decode_non_empty_csv(file_bytes)
+    preamble_lines, table_text = _split_csv_preamble(decoded_text)
+    csv_df = _read_csv_dataframe(table_text)
+    return _format_csv_document(preamble_lines, csv_df)
 
 
 def _parse_html_tables(file_bytes: bytes) -> str:

@@ -180,6 +180,11 @@ def _clean_mapping_cell(value: Any) -> str:
     return "" if cleaned.lower() == "nan" else cleaned
 
 
+def _is_valid_mapping_entry(kw: str, cp: str, wbs: str) -> bool:
+    """Return True when all three PR mapping fields are non-empty."""
+    return all((kw, cp, wbs))
+
+
 def _parse_mappings_editor_df(edited_df: pd.DataFrame) -> dict[str, dict[str, str]]:
     """Extract valid PR mapping entries from the Manage Mappings data editor DataFrame."""
     new_mappings: dict[str, dict[str, str]] = {}
@@ -187,7 +192,7 @@ def _parse_mappings_editor_df(edited_df: pd.DataFrame) -> dict[str, dict[str, st
         kw = _clean_mapping_cell(row.get("PR Keyword"))
         cp = _clean_mapping_cell(row.get("Customer/Project"))
         wbs = _clean_mapping_cell(row.get("Custom WBS Task"))
-        if kw and cp and wbs:
+        if _is_valid_mapping_entry(kw, cp, wbs):
             new_mappings[kw] = {"Customer/Project": cp, "Custom WBS Task": wbs}
     return new_mappings
 
@@ -445,13 +450,58 @@ def _render_inline_pr_form(unmapped_values: list[str]) -> tuple[bool, str, str, 
     return submitted, kw, new_cp.strip(), new_wbs.strip()
 
 
+def _can_quick_add_pr_mapping(unmapped_values: list[str], ctx: Step3Context) -> bool:
+    """Return True when inline PR quick-add can be rendered with persistence targets."""
+    if not unmapped_values:
+        return False
+    return ctx.settings is not None and ctx.mappings_path is not None
+
+
+def _apply_inline_pr_update(
+    kw: str,
+    updated_mappings: dict[str, dict[str, str]],
+    live_df: pd.DataFrame,
+) -> None:
+    """Re-apply updated PR mappings to live data, bump editor version, notify, and rerun."""
+    remapped = apply_pr_mappings(live_df, updated_mappings)
+    if remapped is not None:
+        st.session_state.processed_df = recalculate_amounts(remapped)
+    st.session_state.editor_version = st.session_state.get("editor_version", 0) + 1
+    st.toast(f"Mapping '{kw}' saved and applied!", icon="✅")
+    st.rerun()
+
+
+def _save_and_apply_inline_pr_mapping(
+    entry: tuple[str, str, str],
+    live_df: pd.DataFrame,
+    ctx: Step3Context,
+) -> None:
+    """Validate, persist, and immediately apply a new PR mapping from Step 3."""
+    kw, cp, wbs = entry
+    if not _is_valid_mapping_entry(kw, cp, wbs):
+        st.error("⚠️ Please provide PR Keyword, Customer/Project, and Custom WBS Task.")
+        return
+    if ctx.settings is None or ctx.mappings_path is None:
+        return
+
+    updated_mappings = {
+        **st.session_state.pr_mappings,
+        kw: {"Customer/Project": cp, "Custom WBS Task": wbs},
+    }
+    if not _persist_pr_mappings(
+        updated_mappings, settings=ctx.settings, mappings_path=ctx.mappings_path
+    ):
+        return
+    _apply_inline_pr_update(kw, updated_mappings, live_df)
+
+
 def _render_inline_pr_quick_add(
     unmapped_values: list[str],
     live_df: pd.DataFrame,
     ctx: Step3Context,
 ) -> None:
     """Allow users to map unrecognized PR # values directly inside Step 3 without re-running AI."""
-    if not unmapped_values or ctx.settings is None or ctx.mappings_path is None:
+    if not _can_quick_add_pr_mapping(unmapped_values, ctx):
         return
 
     with st.expander(
@@ -461,25 +511,7 @@ def _render_inline_pr_quick_add(
         submitted, kw, cp, wbs = _render_inline_pr_form(unmapped_values)
         if not submitted:
             return
-        if not kw or not cp or not wbs:
-            st.error("⚠️ Please provide PR Keyword, Customer/Project, and Custom WBS Task.")
-            return
-
-        updated_mappings = dict(st.session_state.pr_mappings)
-        updated_mappings[kw] = {"Customer/Project": cp, "Custom WBS Task": wbs}
-        if not _persist_pr_mappings(
-            updated_mappings,
-            settings=ctx.settings,
-            mappings_path=ctx.mappings_path,
-        ):
-            return
-
-        remapped = apply_pr_mappings(live_df, updated_mappings)
-        if remapped is not None:
-            st.session_state.processed_df = recalculate_amounts(remapped)
-        st.session_state.editor_version = st.session_state.get("editor_version", 0) + 1
-        st.toast(f"Mapping '{kw}' saved and applied!", icon="✅")
-        st.rerun()
+        _save_and_apply_inline_pr_mapping((kw, cp, wbs), live_df, ctx)
 
 
 def _has_pending_editor_changes(editor_state: Any) -> bool:

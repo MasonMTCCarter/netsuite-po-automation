@@ -20,9 +20,18 @@ _CURRENCY_CENT = Decimal("0.01")
 NUMERIC_COLUMNS = ("Qty", "Cost Price", "Amount", "Confidence Score")
 
 
+def _is_missing_value(value: Any) -> bool:
+    """Return True when a scalar value is None or a float NaN."""
+    if value is None:
+        return True
+    if not isinstance(value, float):
+        return False
+    return bool(pd.isna(value))
+
+
 def _to_decimal(value: Any, default: str = "0") -> Decimal:
     """Convert a numeric-like value to Decimal via str() without float rounding artifacts."""
-    if value is None or (isinstance(value, float) and pd.isna(value)):
+    if _is_missing_value(value):
         return Decimal(default)
     try:
         return Decimal(str(value))
@@ -74,9 +83,49 @@ def recalculate_amounts(df: pd.DataFrame) -> pd.DataFrame:
 
 
 def _clean_key_str(value: Any) -> str:
-    if value is None or (isinstance(value, float) and pd.isna(value)):
+    if _is_missing_value(value):
         return ""
     return str(value).strip()
+
+
+def _build_merge_key(row: pd.Series) -> tuple[str, str, float, str] | None:
+    """Build a consolidation key, or return None when Line Item or MPN is blank."""
+    line_item = _clean_key_str(row.get("Line Item"))
+    mpn = _clean_key_str(row.get("Manufacturer Part Number"))
+    if not line_item or not mpn:
+        return None
+    cost_price = round(float(row.get("Cost Price", 0.0)), 6)
+    pr_val = _clean_key_str(row.get("PR #", ""))
+    return (line_item, mpn, cost_price, pr_val)
+
+
+def _merge_into_existing_row(existing: dict[str, Any], row: pd.Series) -> None:
+    """Accumulate Qty, recompute Amount, and keep the lower Confidence Score in place."""
+    merged_qty = _to_decimal(existing.get("Qty", 0.0)) + _to_decimal(row.get("Qty", 0.0))
+    existing["Qty"] = float(merged_qty)
+    existing["Amount"] = _calc_line_amount(merged_qty, existing.get("Cost Price", 0.0))
+    if "Confidence Score" in existing and "Confidence Score" in row:
+        existing["Confidence Score"] = min(
+            float(existing["Confidence Score"]),
+            float(row["Confidence Score"]),
+        )
+
+
+def _record_consolidated_row(
+    row: pd.Series,
+    merged_rows: list[dict[str, Any]],
+    key_to_idx: dict[tuple[str, str, float, str], int],
+) -> None:
+    """Append a row or merge it into the matching existing consolidated row."""
+    merge_key = _build_merge_key(row)
+    if merge_key is None:
+        merged_rows.append(row.to_dict())
+        return
+    if merge_key in key_to_idx:
+        _merge_into_existing_row(merged_rows[key_to_idx[merge_key]], row)
+        return
+    key_to_idx[merge_key] = len(merged_rows)
+    merged_rows.append(row.to_dict())
 
 
 def consolidate_split_items(df: pd.DataFrame) -> pd.DataFrame:
@@ -89,39 +138,13 @@ def consolidate_split_items(df: pd.DataFrame) -> pd.DataFrame:
         return df.copy()
 
     work = coerce_numeric_columns(df)
-    original_cols = list(work.columns)
-
     merged_rows: list[dict[str, Any]] = []
     key_to_idx: dict[tuple[str, str, float, str], int] = {}
 
     for _, row in work.iterrows():
-        line_item = _clean_key_str(row.get("Line Item"))
-        mpn = _clean_key_str(row.get("Manufacturer Part Number"))
+        _record_consolidated_row(row, merged_rows, key_to_idx)
 
-        # Never merge blank Line Item or blank Manufacturer Part Number rows.
-        if not line_item or not mpn:
-            merged_rows.append(row.to_dict())
-            continue
-
-        cost_price = round(float(row.get("Cost Price", 0.0)), 6)
-        pr_val = _clean_key_str(row.get("PR #", ""))
-        merge_key = (line_item, mpn, cost_price, pr_val)
-
-        if merge_key in key_to_idx:
-            existing = merged_rows[key_to_idx[merge_key]]
-            merged_qty = _to_decimal(existing.get("Qty", 0.0)) + _to_decimal(row.get("Qty", 0.0))
-            existing["Qty"] = float(merged_qty)
-            existing["Amount"] = _calc_line_amount(merged_qty, existing.get("Cost Price", 0.0))
-            if "Confidence Score" in existing and "Confidence Score" in row:
-                existing["Confidence Score"] = min(
-                    float(existing["Confidence Score"]),
-                    float(row["Confidence Score"]),
-                )
-        else:
-            key_to_idx[merge_key] = len(merged_rows)
-            merged_rows.append(row.to_dict())
-
-    return pd.DataFrame(merged_rows, columns=original_cols).reset_index(drop=True)
+    return pd.DataFrame(merged_rows, columns=list(work.columns)).reset_index(drop=True)
 
 
 def _compile_combo_pattern(pattern: str) -> re.Pattern[str]:
@@ -185,15 +208,61 @@ def _flag_indivisible_combo_row(row: pd.Series) -> pd.Series:
     return flagged
 
 
+def _is_evenly_divisible(qty_val: float, target_count: int) -> bool:
+    """Return True when a positive quantity splits evenly across target_count rows."""
+    return qty_val > 0 and qty_val % target_count == 0
+
+
+def _can_auto_split_combo(
+    pr_str: str,
+    matched_pattern: str,
+    qty_val: float,
+    target_count: int,
+) -> bool:
+    """Return True when a matched combo PR row can be split unambiguously and evenly."""
+    if _has_extra_pr_references(pr_str, matched_pattern):
+        return False
+    return _is_evenly_divisible(qty_val, target_count)
+
+
+def _process_combo_row(
+    row: pd.Series,
+    row_pos: int,
+    rules: Sequence[ComboSplitRule],
+) -> tuple[list[pd.Series], bool]:
+    """Process one row against combo split rules; return (output_rows, is_indivisible)."""
+    pr_str = str(row.get("PR #", ""))
+    match = _find_combo_rule(pr_str, rules)
+    if match is None:
+        return [row.copy()], False
+
+    matched_pattern, matched_targets = match
+    qty_val = float(row.get("Qty", 1.0))
+    if _can_auto_split_combo(pr_str, matched_pattern, qty_val, len(matched_targets)):
+        return _expand_combo_row(row, row_pos, matched_pattern, matched_targets), False
+    return [_flag_indivisible_combo_row(row)], True
+
+
+def _resolve_combo_rules(
+    combo_rules: Sequence[ComboSplitRule | dict[str, Any]] | None,
+) -> list[ComboSplitRule]:
+    """Normalize optional raw combo split rules into ComboSplitRule objects."""
+    if combo_rules is None:
+        return []
+    return parse_combo_splits(list(combo_rules))
+
+
 def split_combo_pr_rows(
     df: pd.DataFrame | None,
     combo_rules: Sequence[ComboSplitRule | dict[str, Any]] | None = None,
 ) -> tuple[pd.DataFrame | None, bool]:
     """Split combo PR rows using config-driven rules; flag odd/indivisible quantities."""
-    if df is None or df.empty:
-        return (df.copy() if df is not None else None), False
+    if df is None:
+        return None, False
+    if df.empty:
+        return df.copy(), False
 
-    rules = parse_combo_splits(list(combo_rules) if combo_rules is not None else [])
+    rules = _resolve_combo_rules(combo_rules)
     if not rules:
         return df.copy(), False
 
@@ -201,23 +270,9 @@ def split_combo_pr_rows(
     has_indivisible = False
 
     for row_pos, (_, row) in enumerate(df.iterrows(), start=1):
-        pr_str = str(row.get("PR #", ""))
-        match = _find_combo_rule(pr_str, rules)
-        if match is None:
-            new_rows.append(row.copy())
-            continue
-
-        matched_pattern, matched_targets = match
-        qty_val = float(row.get("Qty", 1.0))
-        if (
-            not _has_extra_pr_references(pr_str, matched_pattern)
-            and qty_val > 0
-            and qty_val % len(matched_targets) == 0
-        ):
-            new_rows.extend(_expand_combo_row(row, row_pos, matched_pattern, matched_targets))
-        else:
-            has_indivisible = True
-            new_rows.append(_flag_indivisible_combo_row(row))
+        row_outputs, row_indivisible = _process_combo_row(row, row_pos, rules)
+        new_rows.extend(row_outputs)
+        has_indivisible = has_indivisible or row_indivisible
 
     return pd.DataFrame(new_rows).reset_index(drop=True), has_indivisible
 
@@ -243,6 +298,38 @@ def _find_matching_pr_key(
     return None
 
 
+def _can_apply_pr_mappings(
+    df: pd.DataFrame,
+    mappings: Mapping[str, Mapping[str, str]] | None,
+) -> bool:
+    """Return True when df and mappings are both ready for PR mapping assignment."""
+    if df.empty or "PR #" not in df.columns:
+        return False
+    return bool(mappings)
+
+
+def _compile_pr_rules(
+    mappings: Mapping[str, Mapping[str, str]],
+) -> list[tuple[str, re.Pattern[str]]]:
+    """Compile longest-key-first boundary-aware regex rules for non-empty mapping keys."""
+    sorted_keys = sorted((k for k in mappings if k), key=len, reverse=True)
+    return [(key, _compile_pr_key_pattern(key)) for key in sorted_keys]
+
+
+def _resolve_pr_mapping(
+    row: pd.Series,
+    compiled_rules: Sequence[tuple[str, re.Pattern[str]]],
+    mappings: Mapping[str, Mapping[str, str]],
+) -> Mapping[str, str] | None:
+    """Return the matching PR mapping entry for one row, or None when skipped or unmatched."""
+    if _has_warning_flag(row):
+        return None
+    matched_key = _find_matching_pr_key(str(row.get("PR #", "")), compiled_rules)
+    if matched_key is None:
+        return None
+    return mappings[matched_key]
+
+
 def apply_pr_mappings(
     df: pd.DataFrame | None,
     mappings: Mapping[str, Mapping[str, str]] | None = None,
@@ -251,22 +338,19 @@ def apply_pr_mappings(
     if df is None:
         return None
     result = df.copy()
-    if result.empty or "PR #" not in result.columns or not mappings:
+    if not _can_apply_pr_mappings(result, mappings):
         return result
 
-    sorted_keys = sorted((k for k in mappings if k), key=len, reverse=True)
-    if not sorted_keys:
+    assert mappings is not None
+    compiled_rules = _compile_pr_rules(mappings)
+    if not compiled_rules:
         return result
-
-    compiled_rules = [(key, _compile_pr_key_pattern(key)) for key in sorted_keys]
 
     for idx, row in result.iterrows():
-        if _has_warning_flag(row):
-            continue
-        matched_key = _find_matching_pr_key(str(row.get("PR #", "")), compiled_rules)
-        if matched_key is not None:
-            result.at[idx, "Customer/Project"] = mappings[matched_key]["Customer/Project"]
-            result.at[idx, "Custom WBS Task"] = mappings[matched_key]["Custom WBS Task"]
+        matched = _resolve_pr_mapping(row, compiled_rules, mappings)
+        if matched is not None:
+            result.at[idx, "Customer/Project"] = matched["Customer/Project"]
+            result.at[idx, "Custom WBS Task"] = matched["Custom WBS Task"]
 
     return result
 
