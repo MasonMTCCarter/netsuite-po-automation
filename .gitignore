@@ -12,4 +12,8 @@ project_mappings.json
 logo.png
 benchmarks/data/
 benchmarks/runs/
+benchmarks/kaggle/_staging/
+benchmarks/kaggle/results/
+benchmarks/kaggle/*.zip
+kaggle.json
 *.kaggle.json
