@@ -12,6 +12,7 @@ export HOME="/Users/bluethirty4u"
 KERNELS=(
     "bluethirty4u/netsuite-po-bench-k1-ocr-text"
     "bluethirty4u/netsuite-po-bench-k2-vlm-zeroshot"
+    "bluethirty4u/netsuite-po-bench-k2b-vlm-7b"
     "bluethirty4u/netsuite-po-bench-k3-qlora-finetune"
 )
 

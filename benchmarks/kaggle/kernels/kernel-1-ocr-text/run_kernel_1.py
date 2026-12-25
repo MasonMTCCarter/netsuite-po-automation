@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import gc
 import json
+import multiprocessing as mp
 import os
 import re
 import subprocess
@@ -187,8 +188,11 @@ def _convert_with_docling(converter: Any, quote_path: Path, archetype: str, comm
     return common.extract_plain_text(quote_path, archetype)
 
 
-def run_contender_a(dataset_root: Path, test_records: list[dict[str, Any]], common: Any) -> Path:
-    """Run Docling + deterministic table heuristics on all 500 test quotes and cache Markdown."""
+def _contender_a_subprocess(dataset_root_str: str, test_records: list[dict[str, Any]]) -> None:
+    """Run Docling in a child process so the OS reclaims 100% of GPU 0 VRAM on exit."""
+    dataset_root = Path(dataset_root_str)
+    sys.path.insert(0, str(dataset_root))
+    import common
     from docling.document_converter import DocumentConverter
 
     DOC_CACHE_DIR.mkdir(parents=True, exist_ok=True)
@@ -220,7 +224,17 @@ def run_contender_a(dataset_root: Path, test_records: list[dict[str, Any]], comm
             print(f"[Contender A] Checkpointed {idx}/{len(test_records)}", flush=True)
 
     common.append_jsonl(out_path, buf)
-    return out_path
+
+
+def run_contender_a(dataset_root: Path, test_records: list[dict[str, Any]]) -> Path:
+    """Isolate Docling in a spawned subprocess to guarantee zero residual VRAM on GPU 0."""
+    ctx = mp.get_context("spawn")
+    proc = ctx.Process(target=_contender_a_subprocess, args=(str(dataset_root), test_records))
+    proc.start()
+    proc.join()
+    if proc.exitcode != 0:
+        raise RuntimeError(f"Contender A subprocess failed with exit code {proc.exitcode}")
+    return WORK_DIR / "contender_a_docling_predictions.jsonl"
 
 
 def _load_qwen_text_model() -> tuple[Any, Any]:
@@ -276,6 +290,41 @@ def _generate_qwen_json(
     return str(tokenizer.decode(new_tokens, skip_special_tokens=True))
 
 
+def _infer_qwen_record(
+    model: Any,
+    tokenizer: Any,
+    dataset_root: Path,
+    rec: dict[str, Any],
+    temperature: float,
+    tag: str,
+    common: Any,
+) -> dict[str, Any]:
+    import torch
+
+    t0 = time.perf_counter()
+    qid = rec["quote_id"]
+    cache_file = DOC_CACHE_DIR / f"{qid}.md"
+    if cache_file.exists():
+        doc_text = cache_file.read_text(encoding="utf-8", errors="replace")
+    else:
+        qpath = dataset_root / "data" / "test" / rec["file_path"]
+        doc_text = common.extract_plain_text(qpath, rec["archetype"])
+    prompt = common.build_extraction_prompt(po_number=rec.get("po_number", ""))
+    try:
+        raw_text = _generate_qwen_json(model, tokenizer, prompt, doc_text, temperature=temperature)
+        payload: Any = common.parse_model_json(raw_text)
+    except Exception as exc:
+        gc.collect()
+        torch.cuda.empty_cache()
+        payload = f"ERROR: {exc}"
+    return {
+        "quote_id": qid,
+        "contender": tag,
+        "latency_s": round(time.perf_counter() - t0, 4),
+        "raw_output": payload,
+    }
+
+
 def _contender_b_worker(
     gpu_id: int,
     dataset_root_str: str,
@@ -284,9 +333,11 @@ def _contender_b_worker(
     temperature: float,
     tag: str,
 ) -> None:
+    os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
     dataset_root = Path(dataset_root_str)
     sys.path.insert(0, str(dataset_root))
     import common
+    import torch
 
     shard_out = Path(shard_out_str)
     done_ids = common.load_checkpoint_ids(shard_out)
@@ -297,30 +348,17 @@ def _contender_b_worker(
     model, tokenizer = _load_qwen_text_model()
     buf: list[dict[str, Any]] = []
     for idx, rec in enumerate(pending, start=1):
-        t0 = time.perf_counter()
-        qid = rec["quote_id"]
-        cache_file = DOC_CACHE_DIR / f"{qid}.md"
-        if cache_file.exists():
-            doc_text = cache_file.read_text(encoding="utf-8", errors="replace")
-        else:
-            qpath = dataset_root / "data" / "test" / rec["file_path"]
-            doc_text = common.extract_plain_text(qpath, rec["archetype"])
-        prompt = common.build_extraction_prompt(po_number=rec.get("po_number", ""))
-        raw_text = _generate_qwen_json(model, tokenizer, prompt, doc_text, temperature=temperature)
-        buf.append({
-            "quote_id": qid,
-            "contender": tag,
-            "latency_s": round(time.perf_counter() - t0, 4),
-            "raw_output": common.parse_model_json(raw_text),
-        })
+        buf.append(_infer_qwen_record(model, tokenizer, dataset_root, rec, temperature, tag, common))
         if len(buf) >= CHECKPOINT_EVERY:
             common.append_jsonl(shard_out, buf)
             buf.clear()
+            torch.cuda.empty_cache()
             print(f"[GPU {gpu_id} {tag}] {idx}/{len(pending)}", flush=True)
 
     common.append_jsonl(shard_out, buf)
     del model
     gc.collect()
+    torch.cuda.empty_cache()
 
 
 def _run_sharded_qwen(
@@ -347,6 +385,7 @@ def _run_sharded_qwen(
 
 
 def main() -> None:
+    os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
     _install_dependencies()
     dataset_root = _locate_dataset_root()
     sys.path.insert(0, str(dataset_root))
@@ -358,7 +397,7 @@ def main() -> None:
     variance_ids = common.load_variance_ids(dataset_root)
     variance_records = [r for r in test_records if r["quote_id"] in variance_ids]
 
-    pred_a = run_contender_a(dataset_root, test_records, common)
+    pred_a = run_contender_a(dataset_root, test_records)
     pred_b = _run_sharded_qwen(
         dataset_root,
         test_records,

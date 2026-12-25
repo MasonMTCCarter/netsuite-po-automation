@@ -1,4 +1,4 @@
-"""Kaggle Kernel 2 (GPU T4 x2): Contender C (Qwen2.5-VL-3B) + Contender D (Qwen2.5-VL-7B + 3x variance)."""
+"""Kaggle Kernel 2 (GPU T4 x2): Contender C (Qwen2.5-VL-3B-Instruct zero-shot on 500 test quotes)."""
 
 from __future__ import annotations
 
@@ -14,7 +14,6 @@ from typing import Any
 CHECKPOINT_EVERY = 25
 WORK_DIR = Path(os.environ.get("KAGGLE_WORK_DIR", "/kaggle/working"))
 MODEL_3B = "Qwen/Qwen2.5-VL-3B-Instruct"
-MODEL_7B = "Qwen/Qwen2.5-VL-7B-Instruct"
 
 
 def _install_dependencies() -> None:
@@ -142,6 +141,7 @@ def _vlm_worker(
     temperature: float,
     tag: str,
 ) -> None:
+    os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
     dataset_root = Path(dataset_root_str)
     sys.path.insert(0, str(dataset_root))
     import common
@@ -166,6 +166,8 @@ def _vlm_worker(
             )
             payload: Any = common.parse_model_json(raw_text)
         except Exception as exc:
+            gc.collect()
+            torch.cuda.empty_cache()
             payload = f"ERROR: {exc}"
         buf.append({
             "quote_id": qid,
@@ -210,6 +212,7 @@ def _run_sharded_vlm(
 
 
 def main() -> None:
+    os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
     _install_dependencies()
     dataset_root = _locate_dataset_root()
     sys.path.insert(0, str(dataset_root))
@@ -218,8 +221,6 @@ def main() -> None:
     WORK_DIR.mkdir(parents=True, exist_ok=True)
     manifest_path = dataset_root / "data" / "test" / "manifest.jsonl"
     test_records = common.load_jsonl(manifest_path)
-    variance_ids = common.load_variance_ids(dataset_root)
-    variance_records = [r for r in test_records if r["quote_id"] in variance_ids]
 
     pred_c = _run_sharded_vlm(
         dataset_root,
@@ -230,36 +231,14 @@ def main() -> None:
         tag="contender_c_qwen25_vl_3b",
         common=common,
     )
-    pred_d = _run_sharded_vlm(
-        dataset_root,
-        MODEL_7B,
-        test_records,
-        WORK_DIR / "contender_d_vlm7b_predictions.jsonl",
-        temperature=0.0,
-        tag="contender_d_qwen25_vl_7b",
-        common=common,
-    )
-    for pass_idx in (1, 2, 3):
-        _run_sharded_vlm(
-            dataset_root,
-            MODEL_7B,
-            variance_records,
-            WORK_DIR / f"contender_d_vlm7b_variance_pass_{pass_idx}.jsonl",
-            temperature=0.1,
-            tag=f"contender_d_var_p{pass_idx}",
-            common=common,
-        )
 
     summary = {
         "contender_c": common.run_evaluate_script(
             dataset_root, manifest_path, pred_c, WORK_DIR / "contender_c_eval.json"
         ),
-        "contender_d": common.run_evaluate_script(
-            dataset_root, manifest_path, pred_d, WORK_DIR / "contender_d_eval.json"
-        ),
     }
     (WORK_DIR / "kernel2_summary.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
-    print("Kernel 2 completed successfully.", flush=True)
+    print("Kernel 2 (Contender C) completed successfully.", flush=True)
 
 
 if __name__ == "__main__":

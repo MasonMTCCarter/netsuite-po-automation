@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import gc
 import json
+import multiprocessing as mp
 import os
 import subprocess
 import sys
@@ -154,8 +155,11 @@ def _build_sft_trainer(model: Any, tokenizer: Any, dataset: Any, peft_config: An
         )
 
 
-def train_qlora_adapter(train_records: list[dict[str, Any]], common: Any) -> None:
-    """Fine-tune a 4-bit QLoRA adapter exclusively on the 500-quote train split."""
+def _train_qlora_subprocess(dataset_root_str: str, train_records: list[dict[str, Any]]) -> None:
+    """Fine-tune a 4-bit QLoRA adapter in a child process so GPU 0 VRAM is fully reclaimed."""
+    os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
+    sys.path.insert(0, dataset_root_str)
+    import common
     import torch
     from datasets import Dataset
     from peft import LoraConfig, prepare_model_for_kbit_training
@@ -211,12 +215,64 @@ def train_qlora_adapter(train_records: list[dict[str, Any]], common: Any) -> Non
     print(f"[QLoRA] Saved lightweight LoRA adapter to {ADAPTER_DIR}", flush=True)
 
 
+def train_qlora_adapter(dataset_root: Path, train_records: list[dict[str, Any]]) -> None:
+    """Run QLoRA training in an isolated spawned subprocess to prevent residual GPU 0 VRAM."""
+    ctx = mp.get_context("spawn")
+    proc = ctx.Process(target=_train_qlora_subprocess, args=(str(dataset_root), train_records))
+    proc.start()
+    proc.join()
+    if proc.exitcode != 0:
+        raise RuntimeError(f"QLoRA training subprocess failed with exit code {proc.exitcode}")
+
+
+def _infer_lora_record(
+    model: Any,
+    tokenizer: Any,
+    rec: dict[str, Any],
+    common: Any,
+) -> dict[str, Any]:
+    import torch
+
+    t0 = time.perf_counter()
+    qid = rec["quote_id"]
+    doc_text = (TEXT_CACHE_DIR / f"{qid}.txt").read_text(encoding="utf-8", errors="replace")[:18_000]
+    prompt = common.build_extraction_prompt(po_number=rec.get("po_number", ""))
+    messages = [
+        {"role": "system", "content": prompt},
+        {"role": "user", "content": f"Extract the NetSuite purchase order JSON:\n\n{doc_text}"},
+    ]
+    chat_text = tokenizer.apply_chat_template(messages, tokenize=False, add_generation_prompt=True)
+    try:
+        inputs = tokenizer(chat_text, return_tensors="pt").to(model.device)
+        with torch.inference_mode():
+            output_ids = model.generate(
+                **inputs,
+                max_new_tokens=2048,
+                do_sample=False,
+                pad_token_id=tokenizer.eos_token_id,
+            )
+        new_tokens = output_ids[0][inputs["input_ids"].shape[1] :]
+        raw_text = str(tokenizer.decode(new_tokens, skip_special_tokens=True))
+        payload: Any = common.parse_model_json(raw_text)
+    except Exception as exc:
+        gc.collect()
+        torch.cuda.empty_cache()
+        payload = f"ERROR: {exc}"
+    return {
+        "quote_id": qid,
+        "contender": "contender_e_qwen7b_qlora",
+        "latency_s": round(time.perf_counter() - t0, 4),
+        "raw_output": payload,
+    }
+
+
 def _eval_lora_worker(
     gpu_id: int,
     dataset_root_str: str,
     shard_records: list[dict[str, Any]],
     shard_out_str: str,
 ) -> None:
+    os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
     dataset_root = Path(dataset_root_str)
     sys.path.insert(0, str(dataset_root))
     import common
@@ -248,34 +304,11 @@ def _eval_lora_worker(
 
     buf: list[dict[str, Any]] = []
     for idx, rec in enumerate(pending, start=1):
-        t0 = time.perf_counter()
-        qid = rec["quote_id"]
-        doc_text = (TEXT_CACHE_DIR / f"{qid}.txt").read_text(encoding="utf-8", errors="replace")[:18_000]
-        prompt = common.build_extraction_prompt(po_number=rec.get("po_number", ""))
-        messages = [
-            {"role": "system", "content": prompt},
-            {"role": "user", "content": f"Extract the NetSuite purchase order JSON:\n\n{doc_text}"},
-        ]
-        chat_text = tokenizer.apply_chat_template(messages, tokenize=False, add_generation_prompt=True)
-        inputs = tokenizer(chat_text, return_tensors="pt").to(model.device)
-        with torch.inference_mode():
-            output_ids = model.generate(
-                **inputs,
-                max_new_tokens=2048,
-                do_sample=False,
-                pad_token_id=tokenizer.eos_token_id,
-            )
-        new_tokens = output_ids[0][inputs["input_ids"].shape[1] :]
-        raw_text = str(tokenizer.decode(new_tokens, skip_special_tokens=True))
-        buf.append({
-            "quote_id": qid,
-            "contender": "contender_e_qwen7b_qlora",
-            "latency_s": round(time.perf_counter() - t0, 4),
-            "raw_output": common.parse_model_json(raw_text),
-        })
+        buf.append(_infer_lora_record(model, tokenizer, rec, common))
         if len(buf) >= CHECKPOINT_EVERY:
             common.append_jsonl(shard_out, buf)
             buf.clear()
+            torch.cuda.empty_cache()
             print(f"[GPU {gpu_id} QLoRA Eval] {idx}/{len(pending)}", flush=True)
 
     common.append_jsonl(shard_out, buf)
@@ -285,6 +318,7 @@ def _eval_lora_worker(
 
 
 def main() -> None:
+    os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
     _install_dependencies()
     dataset_root = _locate_dataset_root()
     sys.path.insert(0, str(dataset_root))
@@ -300,7 +334,7 @@ def main() -> None:
     _build_text_cache(dataset_root, "train", train_records, common)
     _build_text_cache(dataset_root, "test", test_records, common)
 
-    train_qlora_adapter(train_records, common)
+    train_qlora_adapter(dataset_root, train_records)
 
     n_gpus = min(2, torch.cuda.device_count()) if torch.cuda.is_available() else 1
     shards = [test_records[i::n_gpus] for i in range(n_gpus)]
