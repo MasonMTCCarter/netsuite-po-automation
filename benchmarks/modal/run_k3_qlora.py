@@ -111,7 +111,7 @@ def _build_sft_trainer(model: Any, tokenizer: Any, dataset: Any, peft_config: An
         gradient_accumulation_steps=8,
         learning_rate=2e-4,
         lr_scheduler_type="cosine",
-        warmup_ratio=0.05,
+        warmup_steps=10,
         fp16=False,
         bf16=True,
         optim="paged_adamw_8bit",
