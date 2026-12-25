@@ -26,13 +26,19 @@ dev = [
     "pytest>=8.0",
     "ruff>=0.6.0",
 ]
+benchmark = [
+    "reportlab>=4.0.0",
+    "Pillow>=10.0.0",
+    "openpyxl>=3.1.0",
+    "faker>=24.0.0",
+]
 
 [tool.setuptools.packages.find]
 where = ["src"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-pythonpath = ["src"]
+pythonpath = ["src", "."]
 addopts = "-ra"
 
 [tool.ruff]

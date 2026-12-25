@@ -10,3 +10,6 @@ __pycache__/
 export_history.json
 project_mappings.json
 logo.png
+benchmarks/data/
+benchmarks/runs/
+*.kaggle.json
