@@ -43,7 +43,7 @@ qlora_image = modal.Image.debian_slim(python_version="3.11").pip_install(
     "beautifulsoup4",
     "lxml",
     "pillow",
-)
+).apt_install("libgl1", "libglib2.0-0", "libxcb1")
 
 
 def _ocr_pdf_pages(quote_path: Path, ocr_engine: Any, common: Any) -> str:
