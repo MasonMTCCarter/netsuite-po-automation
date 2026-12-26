@@ -118,17 +118,28 @@ def test_load_deduplicated_predictions_prefers_last_valid_and_counts_truncation(
         "raw_output": '{"items": [',
     }
     api_err = {"quote_id": "q4", "error": "rate_limit", "raw_output": None}
-    _write_jsonl(p, [good_old, good_new, err_after, truncated, cap_trunc, api_err])
+    str_err = {"quote_id": "q6", "raw_output": "ERROR: ReadTimeout: timed out"}
+    _write_jsonl(p, [good_old, good_new, err_after, truncated, cap_trunc, api_err, str_err])
 
-    res = load_deduplicated_predictions(p, ["q1", "q2", "q3", "q4", "q5"], max_tokens=2500)
-    assert res.raw_row_count == 6
+    res = load_deduplicated_predictions(p, ["q1", "q2", "q3", "q4", "q5", "q6"], max_tokens=2500)
+    assert res.raw_row_count == 7
     assert res.duplicate_rows == 2
     assert res.pred_by_id["q1"]["raw_output"]["items"][0]["Manufacturer Part Number"] == "NEW"
     assert res.executed_ok == 3
-    assert res.error_rows == 1
+    assert res.error_rows == 2
     assert res.invalid_json_rows == 2
     assert res.missing_quotes == 1
     assert res.truncated_rows == 2
+
+    manifest = [_make_manifest_rec("q1"), _make_manifest_rec("q6")]
+    spec = ContenderSpec("T", "T", "tier3_frontier", "tier_r_35", "native_pdf", None, str(p))
+    ev = evaluate_contender(spec, manifest, res)
+    by_qid = {qs.quote_id: qs for qs in ev.quote_scores}
+    assert by_qid["q6"].error_flag is True
+    assert by_qid["q6"].executed_ok is False
+    assert by_qid["q6"].invalid_json is False
+    assert ev.executed_only is not None
+    assert ev.executed_only["total_quotes"] == 1
 
 
 def test_exact_mcnemar_values() -> None:

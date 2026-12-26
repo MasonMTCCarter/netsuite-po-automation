@@ -7,7 +7,7 @@ from collections import defaultdict
 from dataclasses import dataclass, field
 from typing import Any
 
-from benchmarks.analysis.loader import LoadResult
+from benchmarks.analysis.loader import LoadResult, is_error_record
 from benchmarks.analysis.registry import ContenderSpec
 from benchmarks.evaluate import (
     _ITEM_FIELDS,
@@ -153,7 +153,7 @@ def _score_quote(manifest_rec: dict[str, Any], pred_rec: dict[str, Any] | None) 
 
     present = pred_rec is not None
     raw_payload = _extract_raw_payload(pred_rec) if pred_rec is not None else None
-    error_flag = bool(pred_rec is not None and (pred_rec.get("error") or raw_payload is None))
+    error_flag = bool(pred_rec is not None and is_error_record(pred_rec))
     executed_ok = present and not error_flag
     raw_dict: dict[str, Any] | None = None
     invalid_json = False

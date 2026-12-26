@@ -152,6 +152,8 @@ def _render_fig1_pareto(summary: dict[str, Any], out_dir: Path) -> None:
         ).replace("Cohere-Command-A-Text", "Cohere A Text").replace(
             "Groq-gpt-oss-120b", "Groq-120b"
         ).replace("CF-Llama4-Scout", "CF-Scout")
+        if r["integrity"]["executed_ok"] < r["integrity"]["total_manifest_quotes"]:
+            short_lbl = f"{short_lbl}*"
         ax.annotate(
             short_lbl,
             (lat, f1),
@@ -172,6 +174,7 @@ def _render_fig1_pareto(summary: dict[str, Any], out_dir: Path) -> None:
     ax.set_ylim(-0.02, 1.09)
     ax.grid(True, which="both", axis="both", linestyle="--", alpha=0.65, zorder=0)
     ax.legend(frameon=True, facecolor="white", edgecolor="#E2E8F0", loc="lower right", fontsize=8.5)
+    fig.text(0.01, -0.02, "*Partial run (scored on fixed n=35 denominator; see Table 5 for executed-only metrics).", fontsize=7.5, color=KU_GRAY)
     _save_both(fig, out_dir, "fig1_tier_r_pareto")
 
 
@@ -229,7 +232,7 @@ def _render_fig2_hybrid_lift(by_key: dict[str, dict[str, Any]], out_dir: Path) -
 
 def _plot_max_tokens_panel(ax: plt.Axes, by_key: dict[str, dict[str, Any]]) -> None:
     pairs = [
-        ("B vs. E\n(2048 -> 4096)", "tier_s_500:B", "tier_s_500:E"),
+        ("B (0-shot, 2048)\nvs. E (QLoRA, 4096)", "tier_s_500:B", "tier_s_500:E"),
         ("F2\n(2500 -> 6144)", "tier_s_500:F2_max2500", "tier_s_500:F2"),
         ("F4\n(2500 -> 6144)", "tier_s_500:F4_max2500", "tier_s_500:F4"),
     ]
@@ -332,9 +335,12 @@ def _render_fig4_heatmap(by_key: dict[str, dict[str, Any]], out_dir: Path) -> No
     ax.set_xticklabels(cols, fontweight="bold", fontsize=8.8)
     ax.set_yticks(np.arange(len(rows)))
     y_labels = [
-        r["label"]
-        if r["contender_id"].startswith(("CF-", "Groq-", "Cohere-"))
-        else f"{r['contender_id']} — {r['label']}"
+        (
+            r["label"]
+            if r["contender_id"].startswith(("CF-", "Groq-", "Cohere-"))
+            else f"{r['contender_id']} — {r['label']}"
+        )
+        + ("*" if r["integrity"]["executed_ok"] < r["integrity"]["total_manifest_quotes"] else "")
         for r in rows
     ]
     ax.set_yticklabels(y_labels, fontsize=8.4)
@@ -348,6 +354,7 @@ def _render_fig4_heatmap(by_key: dict[str, dict[str, Any]], out_dir: Path) -> No
 
     cbar = fig.colorbar(im, ax=ax, fraction=0.032, pad=0.02)
     cbar.set_label("Score (0.00 - 1.00)")
+    fig.text(0.01, -0.02, "*Partial run (scored on fixed n=35 denominator).", fontsize=7.5, color=KU_GRAY)
     fig.tight_layout()
     _save_both(fig, out_dir, "fig4_frontier_field_heatmap")
 

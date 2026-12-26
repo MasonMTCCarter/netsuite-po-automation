@@ -17,14 +17,18 @@ def load_jsonl(path: Path) -> list[dict[str, Any]]:
     return _load_jsonl(path)
 
 
-def _is_error_record(record: dict[str, Any]) -> bool:
+def is_error_record(record: dict[str, Any]) -> bool:
+    """Return True when a prediction record represents an API/runtime failure."""
     if record.get("error"):
         return True
-    return _extract_raw_payload(record) is None
+    raw = _extract_raw_payload(record)
+    if raw is None:
+        return True
+    return isinstance(raw, str) and raw.lstrip().startswith("ERROR:")
 
 
 def _is_valid_non_error(record: dict[str, Any]) -> bool:
-    if _is_error_record(record):
+    if is_error_record(record):
         return False
     parsed, ok = _parse_json_payload(_extract_raw_payload(record))
     return ok and parsed is not None
@@ -132,7 +136,7 @@ def load_deduplicated_predictions(
             continue
         if _is_truncated_record(rec, max_tokens):
             truncated_rows += 1
-        if _is_error_record(rec):
+        if is_error_record(rec):
             error_rows += 1
             continue
         executed_ok += 1

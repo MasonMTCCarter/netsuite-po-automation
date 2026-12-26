@@ -156,7 +156,9 @@ def _calibration_and_pr_section(contenders: list[dict[str, Any]]) -> list[str]:
     lines = [
         "## 9. Confidence Calibration (ECE / AUROC) & Two-Way PR# Abstention (`N3` / `N4`)",
         "",
-        "| Split | ID | Items | ECE (10-bin) | Error AUROC | N4 Halluc (quotes) | N3 False Abstain (items) |",
+        "*(N3 denominator counts matched GT items with a non-empty `PR #`, so it varies with each contender's item recall.)*",
+        "",
+        "| Split | ID | Items | ECE (10-bin) | Error AUROC | N4 Halluc (quotes) | N3 False Abstain (matched items) |",
         "| --- | --- | ---: | ---: | ---: | --- | --- |",
     ]
     for r in contenders:
