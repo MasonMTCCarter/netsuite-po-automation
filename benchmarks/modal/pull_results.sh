@@ -3,7 +3,7 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
-OUT_ROOT="${1:-$REPO_ROOT/benchmarks/runs/modal}"
+OUT_ROOT="${1:-$REPO_ROOT/benchmarks/runs/synthetic/modal}"
 MANIFEST="$REPO_ROOT/benchmarks/data/test/manifest.jsonl"
 VOLUME_NAME="${MODAL_VOLUME_NAME:-netsuite-po-bench-vol}"
 MODAL_BIN="${MODAL_BIN:-/Users/bluethirty4u/.local/bin/modal}"

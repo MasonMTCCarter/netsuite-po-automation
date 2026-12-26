@@ -32,9 +32,9 @@ _missing = [pkg for mod, pkg in _REQUIRED_PKGS.items() if importlib.util.find_sp
 if _missing:
     subprocess.check_call([sys.executable, "-m", "pip", "install", "-q", *_missing])
 
-import kaggle_benchmarks as kbench
-import pandas as pd
-from kaggle_benchmarks.content_types import images as kb_images
+import kaggle_benchmarks as kbench  # noqa: E402
+import pandas as pd  # noqa: E402
+from kaggle_benchmarks.content_types import images as kb_images  # noqa: E402
 
 # Prevent slow UI sub-run rendering across 100–500 quotes
 os.environ["RENDER_SUBRUNS"] = "False"
@@ -64,6 +64,7 @@ if str(DATASET_ROOT) not in sys.path:
 
 import common  # noqa: E402
 import evaluate  # noqa: E402
+
 from netsuite_po.schemas import OrderOutput  # noqa: E402
 
 # %%

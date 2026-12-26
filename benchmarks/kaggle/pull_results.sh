@@ -3,7 +3,7 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
-OUT_ROOT="${1:-$REPO_ROOT/benchmarks/runs/kaggle}"
+OUT_ROOT="${1:-$REPO_ROOT/benchmarks/runs/synthetic/kaggle}"
 MANIFEST="$REPO_ROOT/benchmarks/data/test/manifest.jsonl"
 KAGGLE_BIN="${KAGGLE_BIN:-/Users/bluethirty4u/.local/bin/kaggle}"
 

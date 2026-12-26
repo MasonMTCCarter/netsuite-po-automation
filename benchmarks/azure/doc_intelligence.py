@@ -210,7 +210,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--out-dir",
         type=Path,
-        default=REPO_ROOT / "benchmarks" / "runs" / "azure",
+        default=REPO_ROOT / "benchmarks" / "runs" / "synthetic" / "azure",
     )
     parser.add_argument("--endpoint", default=os.environ.get("AZURE_AI_ENDPOINT", DEFAULT_ENDPOINT))
     parser.add_argument("--rg", default=os.environ.get("AZURE_RG", DEFAULT_RG))

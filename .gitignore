@@ -17,3 +17,9 @@ benchmarks/kaggle/results/
 benchmarks/kaggle/*.zip
 kaggle.json
 *.kaggle.json
+.ruff_cache/
+.agents/
+**/page_cache/
+**/lora_adapter/
+benchmarks/**/*.jsonl
+benchmarks/**/*.log
