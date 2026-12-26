@@ -18,6 +18,7 @@ from urllib.parse import unquote, urlparse
 
 from benchmarks.human_baseline.preview import render_quote_preview
 from benchmarks.human_baseline.subset import (
+    PredictionInput,
     append_jsonl,
     blind_quote_metadata,
     build_prediction_record,
@@ -155,13 +156,15 @@ class SessionState:
         shipping_cost = neutralize_non_finite(payload.get("shipping_cost"))
 
         pred_rec = build_prediction_record(
-            quote_id=quote_id,
-            po_number=str(rec.get("po_number", "")),
-            shipping_cost=shipping_cost,
-            items=items,
-            active_time_s=active_time_s,
-            wall_time_s=wall_time_s,
-            participant_id=self.participant_id,
+            PredictionInput(
+                quote_id=quote_id,
+                po_number=str(rec.get("po_number", "")),
+                shipping_cost=shipping_cost,
+                items=items,
+                active_time_s=active_time_s,
+                wall_time_s=wall_time_s,
+                participant_id=self.participant_id,
+            )
         )
         typed_chars = int(telemetry_in.get("typed_chars", 0))
         pasted_chars = int(telemetry_in.get("pasted_chars", 0))

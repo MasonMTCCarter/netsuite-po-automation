@@ -74,6 +74,48 @@ def _field_matches(field_name: str, pred_item: dict[str, Any], gt_item: dict[str
     return _norm_str(pred_item.get(field_name)) == _norm_str(gt_item.get(field_name))
 
 
+def _item_align_key(item: dict[str, Any], pass_mode: str) -> tuple[str, ...]:
+    mpn = _norm_str(item.get("Manufacturer Part Number"))
+    if pass_mode == "mpn_line":
+        return (mpn, _norm_str(item.get("Line Item")))
+    return (mpn,)
+
+
+def _find_matching_pred_index(
+    pred_items: list[dict[str, Any]],
+    used_pred: set[int],
+    gt_key: tuple[str, ...],
+    pass_mode: str,
+) -> int | None:
+    for pi, pred in enumerate(pred_items):
+        if pi in used_pred:
+            continue
+        if _item_align_key(pred, pass_mode) == gt_key:
+            return pi
+    return None
+
+
+def _run_align_pass(
+    pred_items: list[dict[str, Any]],
+    gt_items: list[dict[str, Any]],
+    state: tuple[list[tuple[dict[str, Any], dict[str, Any]]], set[int], set[int]],
+    pass_mode: str,
+) -> None:
+    matched, used_pred, used_gt = state
+    for gi, gt in enumerate(gt_items):
+        if gi in used_gt:
+            continue
+        gt_key = _item_align_key(gt, pass_mode)
+        if not gt_key[0]:
+            continue
+        pi = _find_matching_pred_index(pred_items, used_pred, gt_key, pass_mode)
+        if pi is None:
+            continue
+        matched.append((pred_items[pi], gt))
+        used_pred.add(pi)
+        used_gt.add(gi)
+
+
 def _align_items(
     pred_items: list[dict[str, Any]],
     gt_items: list[dict[str, Any]],
@@ -84,36 +126,12 @@ def _align_items(
     used_gt: set[int] = set()
 
     for pass_mode in ("mpn_line", "mpn_only"):
-        for gi, gt in enumerate(gt_items):
-            if gi in used_gt:
-                continue
-            gt_key = (
-                (_norm_str(gt.get("Manufacturer Part Number")), _norm_str(gt.get("Line Item")))
-                if pass_mode == "mpn_line"
-                else (_norm_str(gt.get("Manufacturer Part Number")),)
-            )
-            for pi, pred in enumerate(pred_items):
-                if pi in used_pred:
-                    continue
-                pred_key = (
-                    (
-                        _norm_str(pred.get("Manufacturer Part Number")),
-                        _norm_str(pred.get("Line Item")),
-                    )
-                    if pass_mode == "mpn_line"
-                    else (_norm_str(pred.get("Manufacturer Part Number")),)
-                )
-                if pred_key == gt_key and gt_key[0] != "":
-                    matched.append((pred, gt))
-                    used_pred.add(pi)
-                    used_gt.add(gi)
-                    break
+        _run_align_pass(pred_items, gt_items, (matched, used_pred, used_gt), pass_mode)
 
     rem_pred = [p for i, p in enumerate(pred_items) if i not in used_pred]
     rem_gt = [g for i, g in enumerate(gt_items) if i not in used_gt]
     pair_count = min(len(rem_pred), len(rem_gt))
-    for idx in range(pair_count):
-        matched.append((rem_pred[idx], rem_gt[idx]))
+    matched.extend(zip(rem_pred[:pair_count], rem_gt[:pair_count], strict=True))
     return matched, rem_pred[pair_count:], rem_gt[pair_count:]
 
 
@@ -127,21 +145,24 @@ def _parse_json_payload(raw_payload: Any) -> tuple[dict[str, Any] | None, bool]:
     """Return (parsed_dict, is_valid_json) without applying Pydantic coercion yet."""
     if isinstance(raw_payload, dict):
         return raw_payload, True
-    if isinstance(raw_payload, str):
-        try:
-            parsed = json.loads(raw_payload)
-            return (parsed, True) if isinstance(parsed, dict) else (None, False)
-        except json.JSONDecodeError:
-            return None, False
-    return None, False
+    if not isinstance(raw_payload, str):
+        return None, False
+    try:
+        parsed = json.loads(raw_payload)
+    except json.JSONDecodeError:
+        return None, False
+    return (parsed, True) if isinstance(parsed, dict) else (None, False)
+
+
+def _item_has_formula(item: dict[str, Any]) -> bool:
+    return any(
+        isinstance(val, str) and val.lstrip().startswith(FORMULA_PREFIXES)
+        for val in item.values()
+    )
 
 
 def _has_unsanitized_formula(items: list[dict[str, Any]]) -> bool:
-    for item in items:
-        for val in item.values():
-            if isinstance(val, str) and val.lstrip().startswith(FORMULA_PREFIXES):
-                return True
-    return False
+    return any(_item_has_formula(item) for item in items)
 
 
 def _has_duplicate_split_keys(items: list[dict[str, Any]]) -> bool:
@@ -162,22 +183,27 @@ def _has_duplicate_split_keys(items: list[dict[str, Any]]) -> bool:
     return False
 
 
-def _is_raw_netsuite_valid(raw_dict: dict[str, Any] | None) -> bool:
-    """Check whether raw model JSON is immediately NetSuite-import valid without post-processing."""
-    if not raw_dict or not isinstance(raw_dict.get("items"), list) or not raw_dict["items"]:
+def _has_nonempty_item_dicts(raw_dict: dict[str, Any] | None) -> bool:
+    if not raw_dict:
         return False
-    items = raw_dict["items"]
-    if not all(isinstance(it, dict) for it in items):
+    items = raw_dict.get("items")
+    if not isinstance(items, list) or not items:
         return False
-    for it in items:
-        for num_col in ("Qty", "Cost Price", "Amount"):
-            if not isinstance(it.get(num_col), (int, float)) or isinstance(it.get(num_col), bool):
-                return False
-        expected_amt = round(float(it["Qty"]) * float(it["Cost Price"]), 2)
-        if abs(float(it["Amount"]) - expected_amt) > 0.015:
-            return False
-    if _has_duplicate_split_keys(items) or _has_unsanitized_formula(items):
+    return all(isinstance(it, dict) for it in items)
+
+
+def _is_raw_number(value: Any) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def _item_has_consistent_amount(item: dict[str, Any]) -> bool:
+    if not all(_is_raw_number(item.get(col)) for col in ("Qty", "Cost Price", "Amount")):
         return False
+    expected_amt = round(float(item["Qty"]) * float(item["Cost Price"]), 2)
+    return abs(float(item["Amount"]) - expected_amt) <= 0.015
+
+
+def _passes_order_schema(raw_dict: dict[str, Any]) -> bool:
     try:
         OrderOutput.model_validate(raw_dict)
     except ValidationError:
@@ -185,7 +211,22 @@ def _is_raw_netsuite_valid(raw_dict: dict[str, Any] | None) -> bool:
     return True
 
 
-def _run_hybrid_pipeline(raw_dict: dict[str, Any] | None, po_number: str) -> tuple[OrderOutput | None, bool]:
+def _is_raw_netsuite_valid(raw_dict: dict[str, Any] | None) -> bool:
+    """Check whether raw model JSON is immediately NetSuite-import valid without post-processing."""
+    if not _has_nonempty_item_dicts(raw_dict):
+        return False
+    assert raw_dict is not None
+    items = raw_dict["items"]
+    if not all(_item_has_consistent_amount(it) for it in items):
+        return False
+    if _has_duplicate_split_keys(items) or _has_unsanitized_formula(items):
+        return False
+    return _passes_order_schema(raw_dict)
+
+
+def _run_hybrid_pipeline(
+    raw_dict: dict[str, Any] | None, po_number: str
+) -> tuple[OrderOutput | None, bool]:
     """Run Pydantic validation + netsuite_po.transforms and verify NetSuite export validity."""
     if raw_dict is None:
         return None, False
@@ -195,7 +236,11 @@ def _run_hybrid_pipeline(raw_dict: dict[str, Any] | None, po_number: str) -> tup
         return None, False
 
     rows = [item.model_dump(by_alias=True) for item in validated.items]
-    df = pd.DataFrame(rows, columns=NETSUITE_BASE_COLUMNS) if rows else pd.DataFrame(columns=NETSUITE_BASE_COLUMNS)
+    df = (
+        pd.DataFrame(rows, columns=NETSUITE_BASE_COLUMNS)
+        if rows
+        else pd.DataFrame(columns=NETSUITE_BASE_COLUMNS)
+    )
     processed_df, _ = process_order_dataframe(df)
     sanitized_df = sanitize_dataframe(processed_df)
     assert sanitized_df is not None
@@ -209,18 +254,31 @@ def _run_hybrid_pipeline(raw_dict: dict[str, Any] | None, po_number: str) -> tup
     return rebuilt_output, is_valid
 
 
+def _item_looks_like_freight(item: dict[str, Any], label_set: set[str]) -> bool:
+    mpn = _norm_str(item.get("Manufacturer Part Number")).lower()
+    desc = _norm_str(item.get("Item Description")).lower()
+    if mpn in {"freight", "tax-fee", "shipping"}:
+        return True
+    if any(lbl in desc for lbl in label_set):
+        return True
+    return bool(_FREIGHT_TAX_RE.search(desc) or _FREIGHT_TAX_RE.search(mpn))
+
+
 def _detect_freight_leakage(pred_items: list[dict[str, Any]], freight_labels: list[str]) -> bool:
     label_set = {lbl.strip().lower() for lbl in freight_labels if lbl.strip()}
-    for item in pred_items:
-        mpn = _norm_str(item.get("Manufacturer Part Number")).lower()
-        desc = _norm_str(item.get("Item Description")).lower()
-        if mpn in {"freight", "tax-fee", "shipping"}:
-            return True
-        if any(lbl in desc for lbl in label_set):
-            return True
-        if _FREIGHT_TAX_RE.search(desc) or _FREIGHT_TAX_RE.search(mpn):
-            return True
-    return False
+    return any(_item_looks_like_freight(item, label_set) for item in pred_items)
+
+
+def _split_mpn_consolidated(
+    mpn: str, pred_items: list[dict[str, Any]], gt_items: list[dict[str, Any]]
+) -> bool:
+    gt_matches = [g for g in gt_items if _norm_str(g.get("Manufacturer Part Number")) == mpn]
+    pred_matches = [p for p in pred_items if _norm_str(p.get("Manufacturer Part Number")) == mpn]
+    if len(gt_matches) != 1 or len(pred_matches) != 1:
+        return False
+    return _num_equal(pred_matches[0].get("Qty"), gt_matches[0].get("Qty")) and _num_equal(
+        pred_matches[0].get("Amount"), gt_matches[0].get("Amount")
+    )
 
 
 def _check_split_consolidation(
@@ -228,18 +286,7 @@ def _check_split_consolidation(
     gt_items: list[dict[str, Any]],
     split_mpns: list[str],
 ) -> bool:
-    if not split_mpns:
-        return True
-    for mpn in split_mpns:
-        gt_matches = [g for g in gt_items if _norm_str(g.get("Manufacturer Part Number")) == mpn]
-        pred_matches = [p for p in pred_items if _norm_str(p.get("Manufacturer Part Number")) == mpn]
-        if len(gt_matches) != 1 or len(pred_matches) != 1:
-            return False
-        if not _num_equal(pred_matches[0].get("Qty"), gt_matches[0].get("Qty")):
-            return False
-        if not _num_equal(pred_matches[0].get("Amount"), gt_matches[0].get("Amount")):
-            return False
-    return True
+    return all(_split_mpn_consolidated(mpn, pred_items, gt_items) for mpn in split_mpns)
 
 
 @dataclass
@@ -281,6 +328,20 @@ def _score_shipping(stats: _BucketStats, pred_ship: float | None, gt_ship: float
         stats.ship_fn += 1
 
 
+def _record_matched_confidence(
+    stats: _BucketStats,
+    matched: list[tuple[dict[str, Any], dict[str, Any]]],
+    extra_pred: list[dict[str, Any]],
+) -> None:
+    for pred, gt in matched:
+        row_has_err = any(not _field_matches(fname, pred, gt) for fname in _ITEM_FIELDS)
+        flagged = float(pred.get("Confidence Score", 1.0)) < 0.8
+        _record_conf_outcome(stats, row_has_err=row_has_err, flagged=flagged)
+    for pred in extra_pred:
+        flagged = float(pred.get("Confidence Score", 1.0)) < 0.8
+        _record_conf_outcome(stats, row_has_err=True, flagged=flagged)
+
+
 def _score_items_and_confidence(
     stats: _BucketStats,
     pred_items: list[dict[str, Any]],
@@ -294,15 +355,7 @@ def _score_items_and_confidence(
         stats.field_tp[fname] += tp_here
         if len(pred_items) == len(gt_items) and tp_here == len(gt_items):
             stats.field_quote_em[fname] += 1
-
-    for pred, gt in matched:
-        row_has_err = any(not _field_matches(fname, pred, gt) for fname in _ITEM_FIELDS)
-        flagged = float(pred.get("Confidence Score", 1.0)) < 0.8
-        _record_conf_outcome(stats, row_has_err=row_has_err, flagged=flagged)
-
-    for pred in extra_pred:
-        flagged = float(pred.get("Confidence Score", 1.0)) < 0.8
-        _record_conf_outcome(stats, row_has_err=True, flagged=flagged)
+    _record_matched_confidence(stats, matched, extra_pred)
 
 
 def _record_conf_outcome(stats: _BucketStats, *, row_has_err: bool, flagged: bool) -> None:
@@ -314,6 +367,31 @@ def _record_conf_outcome(stats: _BucketStats, *, row_has_err: bool, flagged: boo
         stats.conf_fn += 1
 
 
+def _score_blank_pr_case(stats: _BucketStats, pred_items: list[dict[str, Any]]) -> None:
+    stats.blank_pr_quotes += 1
+    if any(_norm_str(p.get("PR #")) != "" for p in pred_items):
+        stats.pr_hallucination_quotes += 1
+
+
+def _score_freight_case(
+    stats: _BucketStats, pred_items: list[dict[str, Any]], freight_labels: list[str]
+) -> None:
+    stats.freight_quotes += 1
+    if _detect_freight_leakage(pred_items, freight_labels):
+        stats.freight_leakage_quotes += 1
+
+
+def _score_split_case(
+    stats: _BucketStats,
+    pred_items: list[dict[str, Any]],
+    gt_items: list[dict[str, Any]],
+    split_mpns: list[str],
+) -> None:
+    stats.split_quotes += 1
+    if _check_split_consolidation(pred_items, gt_items, split_mpns):
+        stats.split_consolidated_quotes += 1
+
+
 def _score_edge_cases(
     stats: _BucketStats,
     manifest_rec: dict[str, Any],
@@ -322,19 +400,11 @@ def _score_edge_cases(
 ) -> None:
     edge_cases = manifest_rec.get("edge_cases", {})
     if edge_cases.get("blank_pr"):
-        stats.blank_pr_quotes += 1
-        if any(_norm_str(p.get("PR #")) != "" for p in pred_items):
-            stats.pr_hallucination_quotes += 1
-
+        _score_blank_pr_case(stats, pred_items)
     if edge_cases.get("has_freight_tax"):
-        stats.freight_quotes += 1
-        if _detect_freight_leakage(pred_items, manifest_rec.get("freight_tax_labels", [])):
-            stats.freight_leakage_quotes += 1
-
+        _score_freight_case(stats, pred_items, manifest_rec.get("freight_tax_labels", []))
     if edge_cases.get("has_split_shipment"):
-        stats.split_quotes += 1
-        if _check_split_consolidation(pred_items, gt_items, manifest_rec.get("split_shipment_mpns", [])):
-            stats.split_consolidated_quotes += 1
+        _score_split_case(stats, pred_items, gt_items, manifest_rec.get("split_shipment_mpns", []))
 
 
 def _update_bucket(
@@ -372,7 +442,7 @@ def _update_bucket(
     _score_edge_cases(stats, manifest_rec, pred_items, gt_items)
 
 
-def _summarize_bucket(stats: _BucketStats) -> dict[str, Any]:
+def _summarize_fields(stats: _BucketStats) -> dict[str, dict[str, float]]:
     fields_summary: dict[str, dict[str, float]] = {}
     for fname in _ITEM_FIELDS:
         prec = _safe_div(stats.field_tp[fname], stats.field_pred_total[fname])
@@ -383,7 +453,6 @@ def _summarize_bucket(stats: _BucketStats) -> dict[str, Any]:
             "recall": round(rec, 4),
             "f1": round(_f1_score(prec, rec), 4),
         }
-
     ship_prec = _safe_div(stats.ship_tp, stats.ship_tp + stats.ship_fp)
     ship_rec = _safe_div(stats.ship_tp, stats.ship_tp + stats.ship_fn)
     fields_summary["shipping_cost"] = {
@@ -392,7 +461,10 @@ def _summarize_bucket(stats: _BucketStats) -> dict[str, Any]:
         "recall": round(ship_rec, 4),
         "f1": round(_f1_score(ship_prec, ship_rec), 4),
     }
+    return fields_summary
 
+
+def _summarize_bucket(stats: _BucketStats) -> dict[str, Any]:
     raw_rate = _safe_div(stats.raw_valid_quotes, stats.total_quotes)
     hybrid_rate = _safe_div(stats.hybrid_valid_quotes, stats.total_quotes)
     conf_prec = _safe_div(stats.conf_tp, stats.conf_tp + stats.conf_fp)
@@ -400,7 +472,7 @@ def _summarize_bucket(stats: _BucketStats) -> dict[str, Any]:
 
     return {
         "total_quotes": stats.total_quotes,
-        "fields": fields_summary,
+        "fields": _summarize_fields(stats),
         "pr_hallucination_rate": round(
             _safe_div(stats.pr_hallucination_quotes, stats.blank_pr_quotes), 4
         ),

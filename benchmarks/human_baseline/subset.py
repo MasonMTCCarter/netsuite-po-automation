@@ -8,6 +8,7 @@ import math
 import random
 import re
 from collections import defaultdict
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -23,6 +24,30 @@ ARCHETYPE_ORDER: tuple[str, ...] = (
 )
 
 _CLEAN_NUM_RE = re.compile(r"^-?(?:\d+(?:\.\d+)?|\.\d+)$")
+_NONFINITE_TOKENS: frozenset[str] = frozenset({"inf", "infinity", "nan"})
+_FIELD_STAT_KEYS: tuple[str, ...] = (
+    "dwell_time_s",
+    "focus_entries",
+    "edit_count",
+    "keystrokes",
+    "backspaces",
+    "typed_chars",
+    "pasted_chars",
+    "paste_events",
+)
+
+
+@dataclass(frozen=True)
+class PredictionInput:
+    """Parameters for building an evaluate.py-compatible prediction record."""
+
+    quote_id: str
+    po_number: str
+    shipping_cost: Any
+    items: list[dict[str, Any]]
+    active_time_s: float
+    wall_time_s: float
+    participant_id: str
 
 
 def load_jsonl(path: Path) -> list[dict[str, Any]]:
@@ -54,6 +79,25 @@ def load_completed_ids(predictions_path: Path) -> set[str]:
     }
 
 
+def _shuffle_with_seed(items: list[dict[str, Any]], seed: int) -> list[dict[str, Any]]:
+    ordered = list(items)
+    random.Random(seed).shuffle(ordered)
+    return ordered
+
+
+def _group_by_archetype(manifest_records: list[dict[str, Any]]) -> dict[str, list[dict[str, Any]]]:
+    grouped: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for rec in manifest_records:
+        grouped[str(rec.get("archetype", "unknown"))].append(rec)
+    return grouped
+
+
+def _ordered_archetypes(grouped: dict[str, list[dict[str, Any]]]) -> list[str]:
+    ordered = [a for a in ARCHETYPE_ORDER if a in grouped]
+    extra = sorted(a for a in grouped if a not in ARCHETYPE_ORDER)
+    return ordered + extra
+
+
 def select_stratified_subset(
     manifest_records: list[dict[str, Any]],
     *,
@@ -67,28 +111,18 @@ def select_stratified_subset(
         return [by_id[qid] for qid in quote_ids if qid in by_id]
 
     if n_per_archetype <= 0:
-        selected = sorted(manifest_records, key=lambda r: str(r.get("quote_id", "")))
-        rng = random.Random(seed + 1)
-        rng.shuffle(selected)
-        return selected
+        sorted_all = sorted(manifest_records, key=lambda r: str(r.get("quote_id", "")))
+        return _shuffle_with_seed(sorted_all, seed + 1)
 
-    grouped: dict[str, list[dict[str, Any]]] = defaultdict(list)
-    for rec in manifest_records:
-        grouped[str(rec.get("archetype", "unknown"))].append(rec)
-
-    ordered_arches = [a for a in ARCHETYPE_ORDER if a in grouped]
-    extra_arches = sorted(a for a in grouped if a not in ARCHETYPE_ORDER)
-
+    grouped = _group_by_archetype(manifest_records)
     rng_pick = random.Random(seed)
     selected: list[dict[str, Any]] = []
-    for arch in ordered_arches + extra_arches:
+    for arch in _ordered_archetypes(grouped):
         bucket = sorted(grouped[arch], key=lambda r: str(r.get("quote_id", "")))
         rng_pick.shuffle(bucket)
         selected.extend(bucket[:n_per_archetype])
 
-    rng_order = random.Random(seed + 1)
-    rng_order.shuffle(selected)
-    return selected
+    return _shuffle_with_seed(selected, seed + 1)
 
 
 def order_subset_for_participant(
@@ -124,27 +158,21 @@ def blind_quote_metadata(
     }
 
 
+def _coerce_numeric(num: float, prefer_int: bool) -> int | float:
+    return int(num) if prefer_int and float(num).is_integer() else num
+
+
 def parse_numeric_or_raw(value: Any, *, prefer_int: bool = False) -> Any:
     """Convert clean numeric strings to int/float while preserving formatting typos raw."""
-    if value is None:
-        return None
-    if isinstance(value, bool):
+    if value is None or isinstance(value, bool):
         return value
     if isinstance(value, (int, float)):
-        return int(value) if prefer_int and float(value).is_integer() else value
+        return _coerce_numeric(value, prefer_int)
 
     text = str(value).strip()
-    if not text:
-        return ""
-    if _CLEAN_NUM_RE.fullmatch(text):
-        num = float(text)
-        if prefer_int and num.is_integer():
-            return int(num)
-        return num
-    return text
-
-
-_NONFINITE_TOKENS: frozenset[str] = frozenset({"inf", "infinity", "nan"})
+    if not text or not _CLEAN_NUM_RE.fullmatch(text):
+        return text
+    return _coerce_numeric(float(text), prefer_int)
 
 
 def neutralize_non_finite(value: Any) -> Any:
@@ -163,9 +191,7 @@ def neutralize_non_finite(value: Any) -> Any:
 
 def _parse_confidence(value: Any) -> Any:
     parsed = parse_numeric_or_raw(neutralize_non_finite(value), prefer_int=False)
-    if parsed in (None, ""):
-        return 1.0
-    return parsed
+    return 1.0 if parsed in (None, "") else parsed
 
 
 def _parse_shipping(value: Any) -> Any:
@@ -199,27 +225,18 @@ def _normalize_item_row(row: dict[str, Any], po_number: str) -> dict[str, Any]:
     }
 
 
-def build_prediction_record(
-    *,
-    quote_id: str,
-    po_number: str,
-    shipping_cost: Any,
-    items: list[dict[str, Any]],
-    active_time_s: float,
-    wall_time_s: float,
-    participant_id: str,
-) -> dict[str, Any]:
+def build_prediction_record(spec: PredictionInput) -> dict[str, Any]:
     """Build an evaluate.py-compatible prediction record from a human UI submission."""
-    normalized_items = [_normalize_item_row(row, po_number) for row in items]
+    normalized_items = [_normalize_item_row(row, spec.po_number) for row in spec.items]
     return {
-        "quote_id": quote_id,
+        "quote_id": spec.quote_id,
         "contender": "H1_human_manual",
-        "participant_id": participant_id,
+        "participant_id": spec.participant_id,
         "recorded_at_utc": datetime.now(UTC).isoformat(),
-        "latency_s": round(max(0.0, float(active_time_s)), 4),
-        "wall_time_s": round(max(0.0, float(wall_time_s)), 4),
+        "latency_s": round(max(0.0, float(spec.active_time_s)), 4),
+        "wall_time_s": round(max(0.0, float(spec.wall_time_s)), 4),
         "raw_output": {
-            "shipping_cost": _parse_shipping(shipping_cost),
+            "shipping_cost": _parse_shipping(spec.shipping_cost),
             "items": normalized_items,
         },
     }
@@ -242,43 +259,38 @@ def _safe_div(num: float, den: float) -> float:
     return num / den if den > 0 else 0.0
 
 
+def _char_ratios(typed: int, pasted: int) -> tuple[float, float]:
+    total = typed + pasted
+    if total <= 0:
+        return 0.0, 0.0
+    pasted_ratio = round(_safe_div(pasted, total), 4)
+    return pasted_ratio, round(1.0 - pasted_ratio, 4)
+
+
+def _get_or_init_field_slot(
+    totals: dict[str, dict[str, float]], fname: Any
+) -> dict[str, float]:
+    return totals.setdefault(str(fname), {key: 0.0 for key in _FIELD_STAT_KEYS})
+
+
+def _accumulate_record_fields(
+    totals: dict[str, dict[str, float]], rec: dict[str, Any]
+) -> None:
+    field_stats = rec.get("per_field_stats") or {}
+    if not field_stats:
+        for fname, count in (rec.get("per_field_edit_counts") or {}).items():
+            _get_or_init_field_slot(totals, fname)["edit_count"] += float(count)
+        return
+    for fname, fdata in field_stats.items():
+        slot = _get_or_init_field_slot(totals, fname)
+        for key in _FIELD_STAT_KEYS:
+            slot[key] += float(fdata.get(key, 0.0))
+
+
 def _accumulate_per_field(records: list[dict[str, Any]]) -> dict[str, dict[str, float]]:
     totals: dict[str, dict[str, float]] = {}
     for rec in records:
-        field_stats = rec.get("per_field_stats") or {}
-        if field_stats:
-            for fname, fdata in field_stats.items():
-                slot = totals.setdefault(
-                    str(fname),
-                    {
-                        "dwell_time_s": 0.0,
-                        "focus_entries": 0.0,
-                        "edit_count": 0.0,
-                        "keystrokes": 0.0,
-                        "backspaces": 0.0,
-                        "typed_chars": 0.0,
-                        "pasted_chars": 0.0,
-                        "paste_events": 0.0,
-                    },
-                )
-                for key in slot:
-                    slot[key] += float(fdata.get(key, 0.0))
-        else:
-            for fname, count in (rec.get("per_field_edit_counts") or {}).items():
-                slot = totals.setdefault(
-                    str(fname),
-                    {
-                        "dwell_time_s": 0.0,
-                        "focus_entries": 0.0,
-                        "edit_count": 0.0,
-                        "keystrokes": 0.0,
-                        "backspaces": 0.0,
-                        "typed_chars": 0.0,
-                        "pasted_chars": 0.0,
-                        "paste_events": 0.0,
-                    },
-                )
-                slot["edit_count"] += float(count)
+        _accumulate_record_fields(totals, rec)
     return totals
 
 
@@ -289,14 +301,10 @@ def _summarize_per_field(records: list[dict[str, Any]]) -> dict[str, dict[str, A
 
     summary: dict[str, dict[str, Any]] = {}
     for fname, slot in sorted(totals.items()):
-        typed = int(slot["typed_chars"])
-        pasted = int(slot["pasted_chars"])
-        total_chars = typed + pasted
-        keys = int(slot["keystrokes"])
-        backs = int(slot["backspaces"])
+        typed, pasted = int(slot["typed_chars"]), int(slot["pasted_chars"])
+        keys, backs = int(slot["keystrokes"]), int(slot["backspaces"])
         dwell = slot["dwell_time_s"]
-        pasted_ratio = round(_safe_div(pasted, total_chars), 4) if total_chars > 0 else 0.0
-        typed_ratio = round(1.0 - pasted_ratio, 4) if total_chars > 0 else 0.0
+        pasted_ratio, typed_ratio = _char_ratios(typed, pasted)
         summary[fname] = {
             "total_dwell_time_s": round(dwell, 2),
             "mean_dwell_time_s_per_quote": round(_safe_div(dwell, n), 2),
@@ -315,110 +323,115 @@ def _summarize_per_field(records: list[dict[str, Any]]) -> dict[str, dict[str, A
     return summary
 
 
-def _summarize_telemetry_bucket(
-    records: list[dict[str, Any]],
-    *,
-    hourly_wage_usd: float,
-) -> dict[str, Any]:
-    n = len(records)
+def _sum_int_field(records: list[dict[str, Any]], key: str) -> int:
+    return sum(int(r.get(key, 0)) for r in records)
+
+
+def _sum_float_field(records: list[dict[str, Any]], key: str) -> float:
+    return sum(float(r.get(key, 0.0)) for r in records)
+
+
+def _summarize_timing(records: list[dict[str, Any]], total_items: int) -> dict[str, Any]:
     active_times = [float(r.get("active_time_s", 0.0)) for r in records]
-    wall_times = [float(r.get("wall_time_s", 0.0)) for r in records]
-    paused_times = [float(r.get("paused_time_s", 0.0)) for r in records]
     first_inputs = [
         float(r["time_to_first_input_s"])
         for r in records
         if isinstance(r.get("time_to_first_input_s"), (int, float))
     ]
+    total_active = sum(active_times)
+    mean_active = _safe_div(total_active, len(records))
+    mean_first = round(_safe_div(sum(first_inputs), len(first_inputs)), 2) if first_inputs else None
+    qph = round(_safe_div(3600.0, mean_active), 2) if mean_active > 0 else 0.0
+    ipm = round(_safe_div(total_items * 60.0, total_active), 2) if total_active > 0 else 0.0
+    return {
+        "total_active_time_s": round(total_active, 2),
+        "mean_active_time_s": round(mean_active, 2),
+        "median_active_time_s": _percentile(active_times, 0.50),
+        "p95_active_time_s": _percentile(active_times, 0.95),
+        "total_wall_time_s": round(_sum_float_field(records, "wall_time_s"), 2),
+        "total_paused_time_s": round(_sum_float_field(records, "paused_time_s"), 2),
+        "mean_time_to_first_input_s": mean_first,
+        "mean_seconds_per_line_item": round(_safe_div(total_active, total_items), 2),
+        "quotes_per_hour": qph,
+        "line_items_per_minute": ipm,
+    }
+
+
+def _summarize_interaction(
+    records: list[dict[str, Any]], per_field_stats: dict[str, dict[str, Any]]
+) -> dict[str, Any]:
+    n = len(records)
+    total_keys = _sum_int_field(records, "keystrokes")
+    total_backspaces = _sum_int_field(records, "backspaces")
+    total_typed = _sum_int_field(records, "typed_chars")
+    total_pasted = _sum_int_field(records, "pasted_chars")
+    total_pastes = _sum_int_field(records, "paste_events")
+    pasted_ratio, typed_ratio = _char_ratios(total_typed, total_pasted)
+    return {
+        "total_keystrokes": total_keys,
+        "mean_keystrokes_per_quote": round(_safe_div(total_keys, n), 1),
+        "total_backspaces": total_backspaces,
+        "backspace_rate": round(_safe_div(total_backspaces, total_keys), 4),
+        "total_typed_chars": total_typed,
+        "total_pasted_chars": total_pasted,
+        "total_input_chars": total_typed + total_pasted,
+        "pasted_char_ratio": pasted_ratio,
+        "typed_char_ratio": typed_ratio,
+        "total_paste_events": total_pastes,
+        "mean_paste_events_per_quote": round(_safe_div(total_pastes, n), 2),
+        "total_row_adds": _sum_int_field(records, "row_adds"),
+        "total_row_deletes": _sum_int_field(records, "row_deletes"),
+        "total_focus_blurs": _sum_int_field(records, "focus_blur_count"),
+        "total_pauses": _sum_int_field(records, "pause_count"),
+        "total_external_opens": _sum_int_field(records, "external_open_count"),
+        "auto_calc_quotes": sum(1 for r in records if r.get("used_auto_calc")),
+        "per_field_edit_totals": {
+            fname: fdata["total_edits"] for fname, fdata in per_field_stats.items()
+        },
+    }
+
+
+def _summarize_cognitive_load(records: list[dict[str, Any]]) -> dict[str, Any]:
     difficulties = [
         int(r["difficulty_1_to_5"])
         for r in records
         if isinstance(r.get("difficulty_1_to_5"), (int, float))
     ]
-
-    total_active = sum(active_times)
-    total_wall = sum(wall_times)
-    total_paused = sum(paused_times)
-    total_items = sum(int(r.get("submitted_item_count", 0)) for r in records)
-    total_keys = sum(int(r.get("keystrokes", 0)) for r in records)
-    total_backspaces = sum(int(r.get("backspaces", 0)) for r in records)
-    total_typed_chars = sum(int(r.get("typed_chars", 0)) for r in records)
-    total_pasted_chars = sum(int(r.get("pasted_chars", 0)) for r in records)
-    total_input_chars = total_typed_chars + total_pasted_chars
-    total_pastes = sum(int(r.get("paste_events", 0)) for r in records)
-    total_row_adds = sum(int(r.get("row_adds", 0)) for r in records)
-    total_row_deletes = sum(int(r.get("row_deletes", 0)) for r in records)
-    total_blurs = sum(int(r.get("focus_blur_count", 0)) for r in records)
-    total_pauses = sum(int(r.get("pause_count", 0)) for r in records)
-    total_ext_opens = sum(int(r.get("external_open_count", 0)) for r in records)
-    auto_calc_quotes = sum(1 for r in records if r.get("used_auto_calc"))
-
-    per_field_stats = _summarize_per_field(records)
-    mean_active = _safe_div(total_active, n)
-    hours_per_1000 = _safe_div(mean_active * 1000.0, 3600.0)
-    cost_per_quote = _safe_div(mean_active, 3600.0) * hourly_wage_usd
-    pasted_ratio = (
-        round(_safe_div(total_pasted_chars, total_input_chars), 4)
-        if total_input_chars > 0
-        else 0.0
-    )
-    typed_ratio = round(1.0 - pasted_ratio, 4) if total_input_chars > 0 else 0.0
-
     return {
-        "quotes_completed": n,
+        "mean_difficulty_1_to_5": round(_safe_div(sum(difficulties), len(difficulties)), 2)
+        if difficulties
+        else None,
+        "difficulty_counts": {str(lvl): difficulties.count(lvl) for lvl in range(1, 6)},
+    }
+
+
+def _summarize_labor_economics(mean_active: float, hourly_wage_usd: float) -> dict[str, float]:
+    cost_per_quote = _safe_div(mean_active, 3600.0) * hourly_wage_usd
+    return {
+        "assumed_hourly_wage_usd": round(hourly_wage_usd, 2),
+        "estimated_cost_per_quote_usd": round(cost_per_quote, 4),
+        "estimated_cost_per_1000_quotes_usd": round(cost_per_quote * 1000.0, 2),
+        "estimated_hours_per_1000_quotes": round(_safe_div(mean_active * 1000.0, 3600.0), 2),
+    }
+
+
+def _summarize_telemetry_bucket(
+    records: list[dict[str, Any]],
+    *,
+    hourly_wage_usd: float,
+) -> dict[str, Any]:
+    total_items = _sum_int_field(records, "submitted_item_count")
+    per_field_stats = _summarize_per_field(records)
+    timing = _summarize_timing(records, total_items)
+    mean_active = _safe_div(sum(float(r.get("active_time_s", 0.0)) for r in records), len(records))
+    return {
+        "quotes_completed": len(records),
         "total_submitted_items": total_items,
-        "timing": {
-            "total_active_time_s": round(total_active, 2),
-            "mean_active_time_s": round(mean_active, 2),
-            "median_active_time_s": _percentile(active_times, 0.50),
-            "p95_active_time_s": _percentile(active_times, 0.95),
-            "total_wall_time_s": round(total_wall, 2),
-            "total_paused_time_s": round(total_paused, 2),
-            "mean_time_to_first_input_s": round(_safe_div(sum(first_inputs), len(first_inputs)), 2)
-            if first_inputs
-            else None,
-            "mean_seconds_per_line_item": round(_safe_div(total_active, total_items), 2),
-            "quotes_per_hour": round(_safe_div(3600.0, mean_active), 2) if mean_active > 0 else 0.0,
-            "line_items_per_minute": round(_safe_div(total_items * 60.0, total_active), 2)
-            if total_active > 0
-            else 0.0,
-        },
-        "interaction": {
-            "total_keystrokes": total_keys,
-            "mean_keystrokes_per_quote": round(_safe_div(total_keys, n), 1),
-            "total_backspaces": total_backspaces,
-            "backspace_rate": round(_safe_div(total_backspaces, total_keys), 4),
-            "total_typed_chars": total_typed_chars,
-            "total_pasted_chars": total_pasted_chars,
-            "total_input_chars": total_input_chars,
-            "pasted_char_ratio": pasted_ratio,
-            "typed_char_ratio": typed_ratio,
-            "total_paste_events": total_pastes,
-            "mean_paste_events_per_quote": round(_safe_div(total_pastes, n), 2),
-            "total_row_adds": total_row_adds,
-            "total_row_deletes": total_row_deletes,
-            "total_focus_blurs": total_blurs,
-            "total_pauses": total_pauses,
-            "total_external_opens": total_ext_opens,
-            "auto_calc_quotes": auto_calc_quotes,
-            "per_field_edit_totals": {
-                fname: fdata["total_edits"] for fname, fdata in per_field_stats.items()
-            },
-        },
+        "timing": timing,
+        "interaction": _summarize_interaction(records, per_field_stats),
         "per_field_stats": per_field_stats,
-        "cognitive_load": {
-            "mean_difficulty_1_to_5": round(_safe_div(sum(difficulties), len(difficulties)), 2)
-            if difficulties
-            else None,
-            "difficulty_counts": {
-                str(lvl): difficulties.count(lvl) for lvl in range(1, 6)
-            },
-        },
-        "labor_economics": {
-            "assumed_hourly_wage_usd": round(hourly_wage_usd, 2),
-            "estimated_cost_per_quote_usd": round(cost_per_quote, 4),
-            "estimated_cost_per_1000_quotes_usd": round(cost_per_quote * 1000.0, 2),
-            "estimated_hours_per_1000_quotes": round(hours_per_1000, 2),
-        },
+        "cognitive_load": _summarize_cognitive_load(records),
+        "labor_economics": _summarize_labor_economics(mean_active, hourly_wage_usd),
     }
 
 
@@ -443,6 +456,25 @@ def aggregate_telemetry(
     }
 
 
+def _enrich_scoped_telemetry(
+    telemetry: list[dict[str, Any]],
+    arch_by_id: dict[str, str],
+    target_ids: set[str],
+) -> list[dict[str, Any]]:
+    enriched: list[dict[str, Any]] = []
+    for rec in telemetry:
+        qid = str(rec.get("quote_id"))
+        if qid not in target_ids:
+            continue
+        arch = rec.get("archetype") or arch_by_id.get(qid, "unknown")
+        enriched.append({**rec, "archetype": arch})
+    return enriched
+
+
+def _write_json_file(path: Path, payload: dict[str, Any]) -> None:
+    path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+
+
 def score_session(
     *,
     manifest_path: Path,
@@ -460,28 +492,21 @@ def score_session(
     target_ids = set(subset_ids) if subset_ids else {str(p["quote_id"]) for p in predictions}
     scoped_manifest = [m for m in manifest_all if str(m["quote_id"]) in target_ids]
     arch_by_id = {str(m["quote_id"]): str(m.get("archetype", "unknown")) for m in manifest_all}
-
-    enriched_telemetry = [
-        {**rec, "archetype": rec.get("archetype") or arch_by_id.get(str(rec.get("quote_id")), "unknown")}
-        for rec in telemetry
-        if str(rec.get("quote_id")) in target_ids
-    ]
+    enriched_telemetry = _enrich_scoped_telemetry(telemetry, arch_by_id, target_ids)
 
     eval_report = evaluate_predictions(scoped_manifest, predictions)
     telemetry_summary = aggregate_telemetry(enriched_telemetry, hourly_wage_usd=hourly_wage_usd)
 
     output_dir.mkdir(parents=True, exist_ok=True)
-    eval_path = output_dir / "h1_eval_report.json"
-    eval_path.write_text(json.dumps(eval_report, indent=2) + "\n", encoding="utf-8")
-
+    _write_json_file(output_dir / "h1_eval_report.json", eval_report)
+    completed_ids = {str(p["quote_id"]) for p in predictions if str(p["quote_id"]) in target_ids}
     combined = {
         "generated_at_utc": datetime.now(UTC).isoformat(),
         "manifest_path": str(manifest_path),
         "subset_size": len(scoped_manifest),
-        "completed_count": len({str(p["quote_id"]) for p in predictions if str(p["quote_id"]) in target_ids}),
+        "completed_count": len(completed_ids),
         "evaluation": eval_report,
         "telemetry": telemetry_summary,
     }
-    summary_path = output_dir / "h1_summary.json"
-    summary_path.write_text(json.dumps(combined, indent=2) + "\n", encoding="utf-8")
+    _write_json_file(output_dir / "h1_summary.json", combined)
     return combined

@@ -91,6 +91,41 @@ class _CallResult:
     thinking_chars: int
 
 
+@dataclass(frozen=True)
+class _PayloadConfig:
+    model: str
+    temperature: float
+    max_tokens: int
+    thinking_budget: int
+    delay_s: float = 0.0
+
+
+@dataclass(frozen=True)
+class _ContentContext:
+    data_dir: Path
+    md_cache: dict[str, str]
+    page_cache: Path
+    mode: str
+
+
+@dataclass(frozen=True)
+class _RunnerConfig:
+    args: argparse.Namespace
+    md_cache: dict[str, str]
+    api_key: str
+    state: _RunState
+
+
+@dataclass(frozen=True)
+class _ModelRunContext:
+    model: str
+    mode: str
+    stem: str
+    contender_tag: str
+    pred_out: Path
+    runner: _RunnerConfig
+
+
 def _load_dotenv(env_path: Path) -> None:
     if not env_path.exists():
         return
@@ -134,7 +169,8 @@ def _resolve_max_tokens(
     use_thinking: bool,
 ) -> int:
     cap = MODEL_MAX_OUTPUT_TOKENS.get(model, 8000)
-    needed = requested + thinking_budget if (use_thinking and thinking_budget > 0) else requested
+    has_budget = use_thinking and thinking_budget > 0
+    needed = requested + thinking_budget if has_budget else requested
     return min(needed, cap)
 
 
@@ -172,6 +208,12 @@ _PARAM_CONSTRAINT_MARKERS = (
     "cannot exceed",
     "should be",
 )
+_PARAM_DISABLE_CHECKS = (
+    ("response_format", ("response_format", "json_object")),
+    ("temperature", ("temperature",)),
+    ("thinking", ("thinking",)),
+)
+_RETRYABLE_STATUSES = frozenset({429, 500, 502, 503, 504})
 
 
 def _is_monthly_quota_error(status_code: int, body_text: str) -> bool:
@@ -180,11 +222,23 @@ def _is_monthly_quota_error(status_code: int, body_text: str) -> bool:
     compact = re.sub(r"\s+", " ", body_text.lower()).replace(",", "")
     if any(marker in compact for marker in _EXPLICIT_MONTHLY_MARKERS):
         return True
-    if status_code == 403:
-        return False
-    if _MINUTE_RE.search(compact):
+    if status_code == 403 or _MINUTE_RE.search(compact):
         return False
     return bool(_MONTHLY_RE.search(compact))
+
+
+def _clamp_delay(seconds: float) -> float:
+    return min(max(seconds, 1.0), 65.0)
+
+
+def _parse_http_date_delay(raw_value: str) -> float | None:
+    try:
+        dt = email.utils.parsedate_to_datetime(raw_value)
+    except (TypeError, ValueError):
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=UTC)
+    return _clamp_delay(dt.timestamp() - time.time() + 1.0)
 
 
 def _parse_retry_header(raw_value: str) -> float | None:
@@ -194,25 +248,19 @@ def _parse_retry_header(raw_value: str) -> float | None:
     try:
         val = float(stripped)
     except ValueError:
-        try:
-            dt = email.utils.parsedate_to_datetime(stripped)
-        except (TypeError, ValueError):
-            return None
-        if dt.tzinfo is None:
-            dt = dt.replace(tzinfo=UTC)
-        return min(max(dt.timestamp() - time.time() + 1.0, 1.0), 65.0)
-    if val > 1_000_000_000:
-        return min(max(val - time.time() + 1.0, 1.0), 65.0)
-    return min(max(val + 1.0, 1.0), 65.0)
+        return _parse_http_date_delay(stripped)
+    delta = (val - time.time()) if val > 1_000_000_000 else val
+    return _clamp_delay(delta + 1.0)
 
 
 def _retry_delay(resp: requests.Response, attempt: int) -> float:
     for header in ("retry-after", "x-ratelimit-reset"):
         raw = resp.headers.get(header)
-        if raw:
-            parsed = _parse_retry_header(str(raw))
-            if parsed is not None:
-                return parsed
+        if not raw:
+            continue
+        parsed = _parse_retry_header(str(raw))
+        if parsed is not None:
+            return parsed
     return min(float(2 ** (attempt + 1)), 45.0)
 
 
@@ -224,10 +272,26 @@ def _pace_request(state: _RunState, min_delay: float) -> None:
     state.last_call_start = time.perf_counter()
 
 
+def _is_text_block(block: dict[str, Any]) -> bool:
+    btype = block.get("type")
+    return btype == "text" or (btype is None and "text" in block)
+
+
+def _parse_content_block(block: Any) -> tuple[str | None, int]:
+    if not isinstance(block, dict):
+        return None, 0
+    if block.get("type") == "thinking":
+        return None, len(str(block.get("thinking", "")))
+    if not _is_text_block(block):
+        return None, 0
+    raw = block.get("text")
+    text = str(raw).strip() if raw is not None else ""
+    return (text if text else None), 0
+
+
 def _extract_cohere_content(body: dict[str, Any]) -> tuple[str, int]:
     """Return (final_text_block, thinking_char_count) from a Cohere v2 Chat response."""
-    message = body.get("message") or {}
-    content = message.get("content")
+    content = (body.get("message") or {}).get("content")
     if isinstance(content, str):
         return content.strip(), 0
     if not isinstance(content, list):
@@ -236,16 +300,28 @@ def _extract_cohere_content(body: dict[str, Any]) -> tuple[str, int]:
     text_blocks: list[str] = []
     thinking_chars = 0
     for block in content:
-        if not isinstance(block, dict):
-            continue
-        btype = block.get("type")
-        if btype == "thinking":
-            thinking_chars += len(str(block.get("thinking") or ""))
-        elif btype == "text" or (btype is None and "text" in block):
-            val = str(block.get("text") or "").strip()
-            if val:
-                text_blocks.append(val)
+        text, thought_len = _parse_content_block(block)
+        thinking_chars += thought_len
+        if text:
+            text_blocks.append(text)
     return (text_blocks[-1] if text_blocks else ""), thinking_chars
+
+
+def _is_unsupported_param_message(lowered: str) -> bool:
+    if any(marker in lowered for marker in _PARAM_CONSTRAINT_MARKERS):
+        return False
+    return any(marker in lowered for marker in _UNSUPPORTED_PARAM_MARKERS)
+
+
+def _should_disable_param(
+    param: str,
+    keywords: tuple[str, ...],
+    lowered: str,
+    payload: dict[str, Any],
+) -> bool:
+    if param == "thinking" and "token_budget" in lowered:
+        return False
+    return param in payload and any(kw in lowered for kw in keywords)
 
 
 def _maybe_disable_param(
@@ -254,122 +330,128 @@ def _maybe_disable_param(
     disabled: set[str],
 ) -> str | None:
     lowered = resp_text.lower()
-    if any(marker in lowered for marker in _PARAM_CONSTRAINT_MARKERS):
-        return None
-    if not any(marker in lowered for marker in _UNSUPPORTED_PARAM_MARKERS):
+    if not _is_unsupported_param_message(lowered):
         return None
     # Check temperature before thinking so "temperature is not supported with
     # thinking enabled" disables temperature rather than mandatory thinking.
-    checks = (
-        ("response_format", ("response_format", "json_object")),
-        ("temperature", ("temperature",)),
-        ("thinking", ("thinking",)),
-    )
-    for param, keywords in checks:
-        if param == "thinking" and "token_budget" in lowered:
-            continue
-        if param in payload and any(kw in lowered for kw in keywords):
+    for param, keywords in _PARAM_DISABLE_CHECKS:
+        if _should_disable_param(param, keywords, lowered, payload):
             payload.pop(param, None)
             disabled.add(param)
             return param
     return None
 
 
+def _is_thinking_enabled(config: _PayloadConfig, disabled: set[str]) -> bool:
+    return (
+        config.model in REASONING_MODELS
+        and config.thinking_budget > 0
+        and "thinking" not in disabled
+    )
+
+
 def _build_payload(
-    model: str,
+    config: _PayloadConfig,
     user_content: str | list[dict[str, Any]],
-    *,
-    temperature: float,
-    max_tokens: int,
-    thinking_budget: int,
     disabled: set[str],
 ) -> dict[str, Any]:
-    use_thinking = (
-        model in REASONING_MODELS and thinking_budget > 0 and "thinking" not in disabled
-    )
+    use_thinking = _is_thinking_enabled(config, disabled)
     payload: dict[str, Any] = {
-        "model": model,
+        "model": config.model,
         "messages": [
             {"role": "system", "content": SYSTEM_PROMPT},
             {"role": "user", "content": user_content},
         ],
         "max_tokens": _resolve_max_tokens(
-            model, max_tokens, thinking_budget, use_thinking=use_thinking
+            config.model, config.max_tokens, config.thinking_budget, use_thinking=use_thinking
         ),
     }
     if "temperature" not in disabled:
-        payload["temperature"] = temperature
+        payload["temperature"] = config.temperature
     # Reasoning models (e.g. command-a-plus-05-2026) loop to MAX_TOKENS when
     # thinking is combined with response_format={"type": "json_object"}.
-    if model not in REASONING_MODELS and "response_format" not in disabled:
+    if config.model not in REASONING_MODELS and "response_format" not in disabled:
         payload["response_format"] = {"type": "json_object"}
     if use_thinking:
-        payload["thinking"] = {"type": "enabled", "token_budget": thinking_budget}
+        payload["thinking"] = {"type": "enabled", "token_budget": config.thinking_budget}
     return payload
+
+
+def _parse_success_response(resp: requests.Response) -> _CallResult:
+    body = resp.json()
+    text, thinking_chars = _extract_cohere_content(body)
+    usage = body.get("usage")
+    return _CallResult(
+        text=text,
+        usage=usage if isinstance(usage, dict) else {},
+        finish_reason=str(body.get("finish_reason") or ""),
+        thinking_chars=thinking_chars,
+    )
+
+
+def _handle_non_200(
+    resp: requests.Response,
+    model: str,
+    payload: dict[str, Any],
+    disabled: set[str],
+) -> bool:
+    """Handle non-200 error classification; return True if caller should retry immediately."""
+    if _is_monthly_quota_error(resp.status_code, resp.text):
+        raise CohereMonthlyQuotaError(
+            f"Cohere {model} monthly quota exhausted ({resp.status_code}): {resp.text[:300]}"
+        )
+    if resp.status_code != 400:
+        return False
+    dropped = _maybe_disable_param(resp.text, payload, disabled)
+    if not dropped:
+        return False
+    print(f"[Cohere:{model}] Rejected '{dropped}' (400); retrying without it.", flush=True)
+    return True
 
 
 def _call_cohere(
     session: requests.Session,
-    api_key: str,
-    model: str,
+    config: _PayloadConfig,
     user_content: str | list[dict[str, Any]],
-    state: _RunState,
-    *,
-    temperature: float,
-    max_tokens: int,
-    thinking_budget: int,
-    delay_s: float,
+    runner: _RunnerConfig,
 ) -> _CallResult:
     headers = {
-        "Authorization": f"Bearer {api_key}",
+        "Authorization": f"Bearer {runner.api_key}",
         "Content-Type": "application/json",
         "User-Agent": USER_AGENT,
     }
-    disabled = state.disabled_for(model)
-    payload = _build_payload(
-        model,
-        user_content,
-        temperature=temperature,
-        max_tokens=max_tokens,
-        thinking_budget=thinking_budget,
-        disabled=disabled,
-    )
+    disabled = runner.state.disabled_for(config.model)
+    payload = _build_payload(config, user_content, disabled)
     for attempt in range(8):
-        _pace_request(state, delay_s)
-        state.api_calls += 1
+        _pace_request(runner.state, config.delay_s)
+        runner.state.api_calls += 1
         resp = session.post(COHERE_CHAT_URL, headers=headers, json=payload, timeout=480)
         if resp.status_code == 200:
-            body = resp.json()
-            text, thinking_chars = _extract_cohere_content(body)
-            usage = body.get("usage")
-            return _CallResult(
-                text=text,
-                usage=usage if isinstance(usage, dict) else {},
-                finish_reason=str(body.get("finish_reason") or ""),
-                thinking_chars=thinking_chars,
-            )
-        if _is_monthly_quota_error(resp.status_code, resp.text):
-            raise CohereMonthlyQuotaError(
-                f"Cohere {model} monthly quota exhausted ({resp.status_code}): {resp.text[:300]}"
-            )
-        if resp.status_code == 400:
-            dropped = _maybe_disable_param(resp.text, payload, disabled)
-            if dropped:
-                print(
-                    f"[Cohere:{model}] Rejected '{dropped}' (400); retrying without it.",
-                    flush=True,
-                )
-                continue
-        if resp.status_code in (429, 500, 502, 503, 504) and attempt < 7:
+            return _parse_success_response(resp)
+        if _handle_non_200(resp, config.model, payload, disabled):
+            continue
+        if resp.status_code in _RETRYABLE_STATUSES and attempt < 7:
             time.sleep(_retry_delay(resp, attempt))
             continue
-        raise RuntimeError(f"Cohere {model} error ({resp.status_code}): {resp.text[:300]}")
-    raise RuntimeError(f"Exhausted retries for Cohere model {model}.")
+        raise RuntimeError(f"Cohere {config.model} error ({resp.status_code}): {resp.text[:300]}")
+    raise RuntimeError(f"Exhausted retries for Cohere model {config.model}.")
 
 
 def _page_sort_key(path: Path) -> tuple[int, str]:
     match = re.search(r"(\d+)$", path.stem)
     return (int(match.group(1)), path.name) if match else (sys.maxsize, path.name)
+
+
+def _encode_pil_image(img: Any, max_side: int | None = None) -> str:
+    target = img
+    if max_side is not None:
+        rgb = img.convert("RGB")
+        if max(rgb.size) > max_side:
+            rgb.thumbnail((max_side, max_side))
+        target = rgb
+    buf = io.BytesIO()
+    target.save(buf, format="JPEG", quality=85)
+    return base64.b64encode(buf.getvalue()).decode("utf-8")
 
 
 def _render_pdf_pdftoppm(
@@ -383,32 +465,15 @@ def _render_pdf_pdftoppm(
 
     with tempfile.TemporaryDirectory() as tmpdir:
         prefix = Path(tmpdir) / "page"
-        subprocess.run(
-            [
-                "pdftoppm",
-                "-jpeg",
-                "-r",
-                str(dpi),
-                "-f",
-                "1",
-                "-l",
-                str(max_pages),
-                str(qpath),
-                str(prefix),
-            ],
-            check=True,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.PIPE,
-        )
+        cmd = [
+            "pdftoppm", "-jpeg", "-r", str(dpi), "-f", "1", "-l", str(max_pages),
+            str(qpath), str(prefix),
+        ]
+        subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
         encoded: list[str] = []
         for img_path in sorted(Path(tmpdir).glob("page-*.jpg"), key=_page_sort_key):
             with Image.open(img_path) as img:
-                rgb = img.convert("RGB")
-                if max(rgb.size) > max_side:
-                    rgb.thumbnail((max_side, max_side))
-                buf = io.BytesIO()
-                rgb.save(buf, format="JPEG", quality=85)
-                encoded.append(base64.b64encode(buf.getvalue()).decode("utf-8"))
+                encoded.append(_encode_pil_image(img, max_side=max_side))
         return encoded
 
 
@@ -423,86 +488,76 @@ def _encode_pdf_pages(quote_id: str, qpath: Path, page_cache: Path) -> tuple[lis
         if not shutil.which("pdftoppm"):
             raise
         return _render_pdf_pdftoppm(qpath, dpi=150, max_pages=6, max_side=1280), "rendered"
-    encoded: list[str] = []
-    for img in images:
-        buf = io.BytesIO()
-        img.save(buf, format="JPEG", quality=85)
-        encoded.append(base64.b64encode(buf.getvalue()).decode("utf-8"))
-    return encoded, "rendered"
+    return [_encode_pil_image(img) for img in images], "rendered"
+
+
+def _build_vision_pdf_content(
+    qid: str, qpath: Path, prompt: str, page_cache: Path
+) -> tuple[list[dict[str, Any]], str]:
+    pages_b64, src = _encode_pdf_pages(qid, qpath, page_cache)
+    blocks: list[dict[str, Any]] = [{"type": "text", "text": prompt}]
+    blocks.extend(
+        {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b64}"}}
+        for b64 in pages_b64
+    )
+    return blocks, f"pdf_{src}:{len(pages_b64)}p"
+
+
+def _build_text_document(
+    qid: str, qpath: Path, archetype: str, ctx: _ContentContext
+) -> tuple[str, str]:
+    if ctx.mode == "text":
+        cached_md = ctx.md_cache.get(qid, "")
+        if cached_md.strip():
+            return cached_md, "md_cache"
+        return common.extract_plain_text(qpath, archetype), "plain_text"
+    doc_text = common.extract_plain_text(qpath, archetype)
+    src = "raw_txt" if qpath.suffix.lower() == ".txt" else "plain_text"
+    return doc_text, src
 
 
 def _build_user_content(
-    rec: dict[str, Any],
-    data_dir: Path,
-    md_cache: dict[str, str],
-    page_cache: Path,
-    mode: str,
+    rec: dict[str, Any], ctx: _ContentContext
 ) -> tuple[str | list[dict[str, Any]], str]:
     qid = str(rec["quote_id"])
     prompt = common.build_extraction_prompt(
         po_number=str(rec.get("po_number", "")),
         company_name=str(rec.get("vendor_name", "")),
     )
-    qpath = data_dir / rec["file_path"]
-    archetype = str(rec.get("archetype", ""))
-
-    if mode == "vision" and qpath.suffix.lower() == ".pdf":
-        pages_b64, src = _encode_pdf_pages(qid, qpath, page_cache)
-        blocks: list[dict[str, Any]] = [{"type": "text", "text": prompt}]
-        for b64 in pages_b64:
-            blocks.append(
-                {
-                    "type": "image_url",
-                    "image_url": {"url": f"data:image/jpeg;base64,{b64}"},
-                }
-            )
-        return blocks, f"pdf_{src}:{len(pages_b64)}p"
-
-    if mode == "text":
-        cached_md = md_cache.get(qid, "")
-        if cached_md.strip():
-            doc_text, src = cached_md, "md_cache"
-        else:
-            doc_text, src = common.extract_plain_text(qpath, archetype), "plain_text"
-    else:
-        doc_text = common.extract_plain_text(qpath, archetype)
-        src = "raw_txt" if qpath.suffix.lower() == ".txt" else "plain_text"
+    qpath = ctx.data_dir / rec["file_path"]
+    if ctx.mode == "vision" and qpath.suffix.lower() == ".pdf":
+        return _build_vision_pdf_content(qid, qpath, prompt, ctx.page_cache)
+    doc_text, src = _build_text_document(qid, qpath, str(rec.get("archetype", "")), ctx)
     return f"{prompt}\n\n--- SOURCE DOCUMENT ---\n{doc_text[:TEXT_CHAR_LIMIT]}", src
 
 
 def _run_one_quote(
     session: requests.Session,
     rec: dict[str, Any],
-    data_dir: Path,
-    md_cache: dict[str, str],
-    api_key: str,
-    model: str,
-    mode: str,
-    state: _RunState,
-    *,
-    args: argparse.Namespace,
-    contender_tag: str,
+    ctx: _ModelRunContext,
 ) -> dict[str, Any]:
-    user_content, input_src = _build_user_content(rec, data_dir, md_cache, args.page_cache, mode)
+    args = ctx.runner.args
+    content_ctx = _ContentContext(
+        data_dir=args.manifest.parent,
+        md_cache=ctx.runner.md_cache,
+        page_cache=args.page_cache,
+        mode=ctx.mode,
+    )
+    payload_cfg = _PayloadConfig(
+        model=ctx.model,
+        temperature=args.temperature,
+        max_tokens=args.max_tokens,
+        thinking_budget=args.thinking_budget,
+        delay_s=args.delay,
+    )
+    user_content, input_src = _build_user_content(rec, content_ctx)
     t0 = time.perf_counter()
     usage: dict[str, Any] = {}
     finish_reason = ""
     thinking_chars = 0
     try:
-        res = _call_cohere(
-            session,
-            api_key,
-            model,
-            user_content,
-            state,
-            temperature=args.temperature,
-            max_tokens=args.max_tokens,
-            thinking_budget=args.thinking_budget,
-            delay_s=args.delay,
-        )
-        usage = res.usage
-        finish_reason = res.finish_reason
-        thinking_chars = res.thinking_chars
+        res = _call_cohere(session, payload_cfg, user_content, ctx.runner)
+        usage, finish_reason, thinking_chars = res.usage, res.finish_reason, res.thinking_chars
         parsed: Any = common.parse_model_json(res.text)
     except CohereMonthlyQuotaError:
         raise
@@ -511,9 +566,9 @@ def _run_one_quote(
 
     return {
         "quote_id": rec["quote_id"],
-        "contender": contender_tag,
-        "model": model,
-        "mode": mode,
+        "contender": ctx.contender_tag,
+        "model": ctx.model,
+        "mode": ctx.mode,
         "input_source": input_src,
         "latency_s": round(time.perf_counter() - t0, 4),
         "finish_reason": finish_reason,
@@ -542,112 +597,113 @@ def _build_stem(model: str, mode: str, subset: str, tag_suffix: str) -> str:
     return "_".join(parts)
 
 
-def _describe_dry_run(
-    stem: str,
-    model: str,
-    mode: str,
-    pending: list[dict[str, Any]],
-    args: argparse.Namespace,
-    md_cache: dict[str, str],
-) -> None:
-    use_thinking = model in REASONING_MODELS and args.thinking_budget > 0
+def _is_cached_pdf(rec: dict[str, Any], data_dir: Path, page_cache: Path) -> bool:
+    if (data_dir / rec["file_path"]).suffix.lower() != ".pdf":
+        return False
+    return any((page_cache / str(rec["quote_id"])).glob("page_*.jpg"))
+
+
+def _describe_dry_run(ctx: _ModelRunContext, pending: list[dict[str, Any]]) -> None:
+    args = ctx.runner.args
+    use_thinking = ctx.model in REASONING_MODELS and args.thinking_budget > 0
     eff_max = _resolve_max_tokens(
-        model, args.max_tokens, args.thinking_budget, use_thinking=use_thinking
+        ctx.model, args.max_tokens, args.thinking_budget, use_thinking=use_thinking
     )
     data_dir = args.manifest.parent
-    cached_pdfs = sum(
-        1
-        for r in pending
-        if (data_dir / r["file_path"]).suffix.lower() == ".pdf"
-        and any((args.page_cache / str(r["quote_id"])).glob("page_*.jpg"))
-    )
-    md_hits = sum(1 for r in pending if str(r["quote_id"]) in md_cache)
+    cached_pdfs = sum(1 for r in pending if _is_cached_pdf(r, data_dir, args.page_cache))
+    md_hits = sum(1 for r in pending if str(r["quote_id"]) in ctx.runner.md_cache)
     print(
-        f"[DRY-RUN:{stem}] model={model} mode={mode} max_tokens={eff_max} "
+        f"[DRY-RUN:{ctx.stem}] model={ctx.model} mode={ctx.mode} max_tokens={eff_max} "
         f"thinking={args.thinking_budget if use_thinking else 'off'} "
         f"pending={len(pending)} cached_pdfs={cached_pdfs} md_hits={md_hits}",
         flush=True,
     )
 
 
-def _evaluate_run(
-    stem: str,
-    records: list[dict[str, Any]],
-    pred_out: Path,
-    args: argparse.Namespace,
-) -> None:
+def _evaluate_run(ctx: _ModelRunContext, records: list[dict[str, Any]]) -> None:
+    args = ctx.runner.args
     eval_manifest = args.manifest
     if args.subset == "variance":
-        eval_manifest = args.out_dir / f"_{stem}_manifest.jsonl"
+        eval_manifest = args.out_dir / f"_{ctx.stem}_manifest.jsonl"
         eval_manifest.write_text(
             "\n".join(json.dumps(r) for r in records) + "\n",
             encoding="utf-8",
         )
-    eval_out = args.out_dir / f"{stem}_eval.json"
-    common.run_evaluate_script(REPO_ROOT / "benchmarks", eval_manifest, pred_out, eval_out)
-    print(f"[{stem}] Wrote evaluation summary to {eval_out}", flush=True)
+    eval_out = args.out_dir / f"{ctx.stem}_eval.json"
+    common.run_evaluate_script(REPO_ROOT / "benchmarks", eval_manifest, ctx.pred_out, eval_out)
+    print(f"[{ctx.stem}] Wrote evaluation summary to {eval_out}", flush=True)
 
 
-def _run_model(
-    model: str,
-    records: list[dict[str, Any]],
-    args: argparse.Namespace,
-    md_cache: dict[str, str],
-    api_key: str,
-    state: _RunState,
-) -> bool:
+def _format_result_status(raw_out: Any) -> str:
+    if isinstance(raw_out, dict):
+        return "JSON"
+    if isinstance(raw_out, str) and raw_out.startswith("ERROR:"):
+        return "ERR"
+    return "RAW"
+
+
+def _should_evaluate_run(args: argparse.Namespace) -> bool:
+    if args.skip_eval or args.limit != 0:
+        return False
+    return args.subset == "all" or bool(args.eval_subset)
+
+
+def _execute_pending_quotes(ctx: _ModelRunContext, pending: list[dict[str, Any]]) -> bool:
+    session = requests.Session()
+    for idx, rec in enumerate(pending, start=1):
+        try:
+            result = _run_one_quote(session, rec, ctx)
+        except CohereMonthlyQuotaError as exc:
+            print(f"[{ctx.stem}] {exc} — stopping cleanly.", flush=True)
+            return True
+        common.append_jsonl(ctx.pred_out, [result])
+        status = _format_result_status(result["raw_output"])
+        print(
+            f"[{ctx.stem}] {idx}/{len(pending)} {rec['quote_id']} "
+            f"({status}, {result['latency_s']:.2f}s, {result['finish_reason']})",
+            flush=True,
+        )
+    return False
+
+
+def _run_model(model: str, records: list[dict[str, Any]], runner: _RunnerConfig) -> bool:
     """Run pending quotes for one model; return True if monthly quota was hit."""
+    args = runner.args
     mode = _resolve_mode(model, args.mode)
     stem = _build_stem(model, mode, args.subset, args.tag_suffix)
-    contender_tag = stem.removeprefix("contender_")
-    pred_out = args.out_dir / f"{stem}_predictions.jsonl"
-    done_ids = common.load_checkpoint_ids(pred_out)
+    ctx = _ModelRunContext(
+        model=model,
+        mode=mode,
+        stem=stem,
+        contender_tag=stem.removeprefix("contender_"),
+        pred_out=args.out_dir / f"{stem}_predictions.jsonl",
+        runner=runner,
+    )
+    done_ids = common.load_checkpoint_ids(ctx.pred_out)
     pending = [r for r in records if str(r["quote_id"]) not in done_ids]
     print(
         f"[{stem}] Total={len(records)} AlreadyDone={len(done_ids)} Pending={len(pending)}",
         flush=True,
     )
-
     if args.dry_run:
-        _describe_dry_run(stem, model, mode, pending, args, md_cache)
+        _describe_dry_run(ctx, pending)
         return False
-
-    data_dir = args.manifest.parent
-    session = requests.Session()
-    for idx, rec in enumerate(pending, start=1):
-        try:
-            result = _run_one_quote(
-                session,
-                rec,
-                data_dir,
-                md_cache,
-                api_key,
-                model,
-                mode,
-                state,
-                args=args,
-                contender_tag=contender_tag,
-            )
-        except CohereMonthlyQuotaError as exc:
-            print(f"[{stem}] {exc} — stopping cleanly.", flush=True)
-            return True
-        common.append_jsonl(pred_out, [result])
-        raw_out = result["raw_output"]
-        if isinstance(raw_out, dict):
-            status = "JSON"
-        elif isinstance(raw_out, str) and raw_out.startswith("ERROR:"):
-            status = "ERR"
-        else:
-            status = "RAW"
-        print(
-            f"[{stem}] {idx}/{len(pending)} {rec['quote_id']} "
-            f"({status}, {result['latency_s']:.2f}s, {result['finish_reason']})",
-            flush=True,
-        )
-
-    if not args.skip_eval and args.limit == 0 and (args.subset == "all" or args.eval_subset):
-        _evaluate_run(stem, records, pred_out, args)
+    if _execute_pending_quotes(ctx, pending):
+        return True
+    if _should_evaluate_run(args):
+        _evaluate_run(ctx, records)
     return False
+
+
+def _validate_args(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
+    if args.limit < 0:
+        parser.error("--limit must be >= 0")
+    if args.delay < 0:
+        parser.error("--delay must be >= 0")
+    if args.max_tokens <= 0:
+        parser.error("--max-tokens must be > 0")
+    if args.thinking_budget < 0:
+        parser.error("--thinking-budget must be >= 0")
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -675,11 +731,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         type=Path,
         default=REPO_ROOT / "benchmarks" / "runs" / "real_world" / "azure" / "doc_intel_markdown.jsonl",
     )
-    parser.add_argument(
-        "--page-cache",
-        type=Path,
-        default=DEFAULT_PAGE_CACHE,
-    )
+    parser.add_argument("--page-cache", type=Path, default=DEFAULT_PAGE_CACHE)
     parser.add_argument(
         "--out-dir",
         type=Path,
@@ -695,14 +747,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--skip-eval", action="store_true")
     parser.add_argument("--eval-subset", action="store_true")
     args = parser.parse_args(argv)
-    if args.limit < 0:
-        parser.error("--limit must be >= 0")
-    if args.delay < 0:
-        parser.error("--delay must be >= 0")
-    if args.max_tokens <= 0:
-        parser.error("--max-tokens must be > 0")
-    if args.thinking_budget < 0:
-        parser.error("--thinking-budget must be >= 0")
+    _validate_args(parser, args)
     return args
 
 
@@ -719,11 +764,11 @@ def main(argv: list[str] | None = None) -> None:
     records = _select_records(args.manifest, args.subset, args.limit)
     print(f"[Cohere] Loaded {len(md_cache)} cached DocIntel Markdown entries.", flush=True)
 
-    state = _RunState()
+    runner = _RunnerConfig(args=args, md_cache=md_cache, api_key=api_key, state=_RunState())
     for model in args.models:
-        if _run_model(model, records, args, md_cache, api_key, state):
+        if _run_model(model, records, runner):
             break
-    print(f"[Cohere] Total API calls made: {state.api_calls}", flush=True)
+    print(f"[Cohere] Total API calls made: {runner.state.api_calls}", flush=True)
 
 
 if __name__ == "__main__":
