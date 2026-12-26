@@ -215,3 +215,21 @@ def test_evaluate_hybrid_ablation_lift_and_error_metrics() -> None:
     # Two rows after consolidation (1 matched with PR error @ 0.95 conf, 1 extra freight @ 0.50 conf)
     assert overall["confidence_error_capture"]["precision"] == 1.0
     assert overall["confidence_error_capture"]["recall"] == 0.5
+
+
+def test_extract_cohere_content_handles_falsy_thinking_blocks() -> None:
+    from benchmarks.free_apis.run_cohere_models import _extract_cohere_content
+
+    text, thinking_chars = _extract_cohere_content(
+        {
+            "message": {
+                "content": [
+                    {"type": "thinking", "thinking": None},
+                    {"type": "thinking", "thinking": 0},
+                    {"type": "text", "text": "  {}  "},
+                ]
+            }
+        }
+    )
+    assert text == "{}"
+    assert thinking_chars == 0

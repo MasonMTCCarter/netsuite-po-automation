@@ -126,12 +126,16 @@ class _ModelRunContext:
     runner: _RunnerConfig
 
 
+def _is_env_assignment_line(line: str) -> bool:
+    return bool(line) and not line.startswith("#") and "=" in line
+
+
 def _load_dotenv(env_path: Path) -> None:
     if not env_path.exists():
         return
     for raw in env_path.read_text(encoding="utf-8").splitlines():
         line = raw.strip()
-        if not line or line.startswith("#") or "=" not in line:
+        if not _is_env_assignment_line(line):
             continue
         key, val = line.split("=", 1)
         key = key.strip()
@@ -281,7 +285,7 @@ def _parse_content_block(block: Any) -> tuple[str | None, int]:
     if not isinstance(block, dict):
         return None, 0
     if block.get("type") == "thinking":
-        return None, len(str(block.get("thinking", "")))
+        return None, len(str(block.get("thinking") or ""))
     if not _is_text_block(block):
         return None, 0
     raw = block.get("text")

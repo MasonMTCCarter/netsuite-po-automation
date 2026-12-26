@@ -9,6 +9,7 @@ from typing import Any
 import pytest
 
 from benchmarks.human_baseline.pull_and_score import (
+    _normalize_participant_row,
     compute_inter_annotator_agreement,
     pull_and_score,
 )
@@ -236,3 +237,22 @@ def test_compute_inter_annotator_agreement_handles_none_hybrid_rows() -> None:
     assert iaa_mixed["pair_count"] == 3
     assert iaa_mixed["mean_mpn_agreement"] == 0.0
     assert iaa_mixed["mean_all_three_agreement"] == 0.0
+
+
+def test_normalize_participant_row_coerces_falsy_metadata_to_empty_string() -> None:
+    normalized = _normalize_participant_row(
+        {
+            "participant_id": None,
+            "cohort_code": False,
+            "experience_level": 0,
+            "input_setup": [],
+            "device_class": {},
+            "created_at_utc": 0,
+        }
+    )
+    assert normalized["participant_id"] == ""
+    assert normalized["cohort_code"] == ""
+    assert normalized["experience_level"] == ""
+    assert normalized["input_setup"] == ""
+    assert normalized["device_class"] == ""
+    assert normalized["created_at_utc"] == ""

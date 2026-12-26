@@ -314,11 +314,17 @@ class _BucketStats:
     latencies: list[float] = field(default_factory=list)
 
 
+def _is_shipping_match(pred_ship: float | None, gt_ship: float | None) -> bool:
+    if gt_ship is None or pred_ship is None:
+        return False
+    return _num_equal(pred_ship, gt_ship)
+
+
 def _score_shipping(stats: _BucketStats, pred_ship: float | None, gt_ship: float | None) -> None:
     if gt_ship is None and pred_ship is None:
         stats.ship_em_quotes += 1
         return
-    if gt_ship is not None and pred_ship is not None and _num_equal(pred_ship, gt_ship):
+    if _is_shipping_match(pred_ship, gt_ship):
         stats.ship_em_quotes += 1
         stats.ship_tp += 1
         return

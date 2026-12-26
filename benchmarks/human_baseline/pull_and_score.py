@@ -109,7 +109,7 @@ def _coalesce_field(row: dict[str, Any], primary: str, fallback: str) -> Any:
 
 def _opt_str(row: dict[str, Any], key: str) -> str:
     val = row.get(key)
-    return "" if val is None else str(val)
+    return str(val) if val else ""
 
 
 def _normalize_participant_row(row: dict[str, Any]) -> dict[str, Any]:
