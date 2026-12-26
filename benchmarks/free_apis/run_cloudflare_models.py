@@ -55,6 +55,17 @@ def _extract_cf_text(body: dict[str, Any]) -> str:
     return json.dumps(result)
 
 
+class CloudflareDailyQuotaError(RuntimeError):
+    """Raised when Cloudflare Workers AI returns a daily 10,000-Neuron 429 error."""
+
+
+def _is_daily_quota_error(status_code: int, body_text: str) -> bool:
+    if status_code != 429:
+        return False
+    lowered = body_text.lower()
+    return "daily free allocation" in lowered or '"code":4006' in lowered or "used up your daily" in lowered
+
+
 def _call_cloudflare(
     session: requests.Session,
     account_id: str,
@@ -82,6 +93,10 @@ def _call_cloudflare(
             text = _extract_cf_text(body)
             usage = body.get("result", {}).get("usage", {}) if isinstance(body.get("result"), dict) else {}
             return text, usage if isinstance(usage, dict) else {}
+        if _is_daily_quota_error(resp.status_code, resp.text):
+            raise CloudflareDailyQuotaError(
+                f"Cloudflare {model} daily Neuron quota exhausted (429): {resp.text[:300]}"
+            )
         if resp.status_code in (429, 500, 502, 503, 504) and attempt < 5:
             wait_s = min(2**attempt, 20)
             time.sleep(wait_s)
@@ -122,6 +137,8 @@ def _run_one_quote(
             max_tokens=max_tokens,
         )
         parsed: Any = common.parse_model_json(raw_text)
+    except CloudflareDailyQuotaError:
+        raise
     except Exception as exc:
         parsed = f"ERROR: {exc}"
 
@@ -182,6 +199,50 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     return parser.parse_args(argv)
 
 
+def _execute_pending_quotes(
+    pending: list[dict[str, Any]],
+    pred_out: Path,
+    stem: str,
+    model: str,
+    args: argparse.Namespace,
+    md_cache: dict[str, str],
+    account_id: str,
+    api_token: str,
+    contender_tag: str,
+) -> bool:
+    """Run pending quotes in a thread pool; return True if daily quota was hit."""
+    data_dir = args.manifest.parent
+    with ThreadPoolExecutor(max_workers=args.workers) as pool:
+        futures = [
+            pool.submit(
+                _run_one_quote,
+                rec,
+                data_dir,
+                md_cache,
+                account_id,
+                api_token,
+                model,
+                temperature=args.temperature,
+                max_tokens=args.max_tokens,
+                contender_tag=contender_tag,
+            )
+            for rec in pending
+        ]
+        completed = 0
+        for fut in as_completed(futures):
+            try:
+                common.append_jsonl(pred_out, [fut.result()])
+            except CloudflareDailyQuotaError as exc:
+                print(f"[{stem}] {exc} — cancelling remaining quotes.", flush=True)
+                for other in futures:
+                    other.cancel()
+                return True
+            completed += 1
+            if completed % 10 == 0 or completed == len(pending):
+                print(f"[{stem}] {completed}/{len(pending)} finished", flush=True)
+    return False
+
+
 def _run_model(
     model: str,
     records: list[dict[str, Any]],
@@ -202,30 +263,10 @@ def _run_model(
     pending = [r for r in records if r["quote_id"] not in done_ids]
     print(f"[{stem}] Total={len(records)} AlreadyDone={len(done_ids)} Pending={len(pending)}")
 
-    data_dir = args.manifest.parent
-    if pending:
-        with ThreadPoolExecutor(max_workers=args.workers) as pool:
-            futures = [
-                pool.submit(
-                    _run_one_quote,
-                    rec,
-                    data_dir,
-                    md_cache,
-                    account_id,
-                    api_token,
-                    model,
-                    temperature=args.temperature,
-                    max_tokens=args.max_tokens,
-                    contender_tag=contender_tag,
-                )
-                for rec in pending
-            ]
-            completed = 0
-            for fut in as_completed(futures):
-                common.append_jsonl(pred_out, [fut.result()])
-                completed += 1
-                if completed % 10 == 0 or completed == len(pending):
-                    print(f"[{stem}] {completed}/{len(pending)} finished", flush=True)
+    if pending and _execute_pending_quotes(
+        pending, pred_out, stem, model, args, md_cache, account_id, api_token, contender_tag
+    ):
+        return
 
     if args.limit == 0 and (args.subset == "all" or args.eval_subset):
         eval_manifest = args.manifest

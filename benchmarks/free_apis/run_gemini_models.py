@@ -59,6 +59,21 @@ def _extract_gemini_text(body: dict[str, Any]) -> str:
     return "\n".join(t for t in texts if t).strip()
 
 
+class DailyQuotaExhaustedError(RuntimeError):
+    """Raised when Google AI Studio returns a daily free-tier 429 quota error."""
+
+
+def _is_daily_quota_error(status_code: int, body_text: str) -> bool:
+    if status_code != 429:
+        return False
+    lowered = body_text.lower()
+    return (
+        "generate_content_free_tier_requests" in lowered
+        or "generaterequestsperdayperprojectpermodel" in lowered
+        or "perday" in lowered
+    )
+
+
 def _call_gemini(
     session: requests.Session,
     api_key: str,
@@ -84,6 +99,10 @@ def _call_gemini(
         if resp.status_code == 200:
             body = resp.json()
             return _extract_gemini_text(body), body.get("usageMetadata", {})
+        if _is_daily_quota_error(resp.status_code, resp.text):
+            raise DailyQuotaExhaustedError(
+                f"Gemini {model} daily quota exhausted (429): {resp.text[:300]}"
+            )
         if resp.status_code in (429, 500, 502, 503, 504) and attempt < 5:
             retry_after = resp.headers.get("Retry-After")
             wait_s = float(retry_after) if retry_after and retry_after.isdigit() else min(15 * (attempt + 1), 65)
@@ -131,6 +150,8 @@ def _run_one_quote(
             thinking_level=args.thinking_level,
         )
         parsed: Any = common.parse_model_json(raw_text)
+    except DailyQuotaExhaustedError:
+        raise
     except Exception as exc:
         parsed = f"ERROR: {exc}"
     return {
@@ -170,9 +191,16 @@ def _run_model(
         if last_start > 0 and elapsed < args.min_interval:
             time.sleep(args.min_interval - elapsed)
         last_start = time.perf_counter()
-        result = _run_one_quote(
-            session, rec, data_dir, api_key, model, args=args, contender_tag=contender_tag
-        )
+        try:
+            result = _run_one_quote(
+                session, rec, data_dir, api_key, model, args=args, contender_tag=contender_tag
+            )
+        except DailyQuotaExhaustedError as exc:
+            print(
+                f"[{stem}] Daily quota exhausted; stopping cleanly after {idx - 1}/{len(pending)} pending: {exc}",
+                flush=True,
+            )
+            return
         common.append_jsonl(pred_out, [result])
         status = "ERR" if isinstance(result["raw_output"], str) and result["raw_output"].startswith("ERROR:") else "OK"
         print(
