@@ -4,13 +4,18 @@ from __future__ import annotations
 
 import argparse
 import base64
+import email.utils
 import io
 import json
 import os
 import re
+import shutil
+import subprocess
 import sys
+import tempfile
 import time
 from dataclasses import dataclass, field
+from datetime import UTC
 from pathlib import Path
 from typing import Any
 
@@ -133,33 +138,81 @@ def _resolve_max_tokens(
     return min(needed, cap)
 
 
+_EXPLICIT_MONTHLY_MARKERS = (
+    "monthly quota",
+    "monthly limit",
+    "monthly trial",
+    "calls this month",
+    "quota exceeded",
+    "quota exhausted",
+    "exceeded your quota",
+    "exceeded your monthly",
+    "insufficient quota",
+    "trial limit reached",
+)
+_MONTHLY_RE = re.compile(r"/\s*month\b|per[\s-]month\b|\bmonthly\b|\b1000\s+(?:api\s+)?calls\b")
+_MINUTE_RE = re.compile(r"/\s*min(?:ute)?\b|per[\s-]min(?:ute)?\b")
+_UNSUPPORTED_PARAM_MARKERS = (
+    "not supported",
+    "unsupported",
+    "unknown field",
+    "unknown parameter",
+    "unrecognized",
+    "not allowed",
+    "not available",
+    "cannot be used",
+    "invalid field",
+    "invalid parameter",
+)
+_PARAM_CONSTRAINT_MARKERS = (
+    "must be",
+    "is required",
+    "exceeds",
+    "out of range",
+    "cannot exceed",
+    "should be",
+)
+
+
 def _is_monthly_quota_error(status_code: int, body_text: str) -> bool:
     if status_code not in (402, 403, 429):
         return False
-    lowered = body_text.lower()
-    if any(tok in lowered for tok in ("/ minute", "per minute", "api calls / minute")):
+    compact = re.sub(r"\s+", " ", body_text.lower()).replace(",", "")
+    if any(marker in compact for marker in _EXPLICIT_MONTHLY_MARKERS):
+        return True
+    if status_code == 403:
         return False
-    if status_code == 403 and "quota" not in lowered and "limit" not in lowered:
+    if _MINUTE_RE.search(compact):
         return False
-    markers = (
-        "/ month",
-        "per month",
-        "monthly",
-        "1000 api calls",
-        "quota exceeded",
-        "quota exhausted",
-        "insufficient quota",
-        "trial limit reached",
-    )
-    return any(marker in lowered for marker in markers)
+    return bool(_MONTHLY_RE.search(compact))
+
+
+def _parse_retry_header(raw_value: str) -> float | None:
+    stripped = raw_value.strip()
+    if not stripped:
+        return None
+    try:
+        val = float(stripped)
+    except ValueError:
+        try:
+            dt = email.utils.parsedate_to_datetime(stripped)
+        except (TypeError, ValueError):
+            return None
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=UTC)
+        return min(max(dt.timestamp() - time.time() + 1.0, 1.0), 65.0)
+    if val > 1_000_000_000:
+        return min(max(val - time.time() + 1.0, 1.0), 65.0)
+    return min(max(val + 1.0, 1.0), 65.0)
 
 
 def _retry_delay(resp: requests.Response, attempt: int) -> float:
-    retry_after = resp.headers.get("retry-after") or resp.headers.get("x-ratelimit-reset")
-    if retry_after:
-        match = re.search(r"(\d+(?:\.\d+)?)", retry_after)
-        if match:
-            return min(float(match.group(1)) + 1.0, 65.0)
+    for header in ("retry-after", "x-ratelimit-reset"):
+        raw = resp.headers.get(header)
+        if raw:
+            parsed = _parse_retry_header(str(raw))
+            if parsed is not None:
+                return parsed
     return min(float(2 ** (attempt + 1)), 45.0)
 
 
@@ -201,14 +254,20 @@ def _maybe_disable_param(
     disabled: set[str],
 ) -> str | None:
     lowered = resp_text.lower()
-    if "must be enabled" in lowered or "is required" in lowered:
+    if any(marker in lowered for marker in _PARAM_CONSTRAINT_MARKERS):
         return None
+    if not any(marker in lowered for marker in _UNSUPPORTED_PARAM_MARKERS):
+        return None
+    # Check temperature before thinking so "temperature is not supported with
+    # thinking enabled" disables temperature rather than mandatory thinking.
     checks = (
         ("response_format", ("response_format", "json_object")),
-        ("thinking", ("thinking", "token_budget")),
         ("temperature", ("temperature",)),
+        ("thinking", ("thinking",)),
     )
     for param, keywords in checks:
+        if param == "thinking" and "token_budget" in lowered:
+            continue
         if param in payload and any(kw in lowered for kw in keywords):
             payload.pop(param, None)
             disabled.add(param)
@@ -308,12 +367,62 @@ def _call_cohere(
     raise RuntimeError(f"Exhausted retries for Cohere model {model}.")
 
 
+def _page_sort_key(path: Path) -> tuple[int, str]:
+    match = re.search(r"(\d+)$", path.stem)
+    return (int(match.group(1)), path.name) if match else (sys.maxsize, path.name)
+
+
+def _render_pdf_pdftoppm(
+    qpath: Path,
+    *,
+    dpi: int,
+    max_pages: int,
+    max_side: int,
+) -> list[str]:
+    from PIL import Image
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+        prefix = Path(tmpdir) / "page"
+        subprocess.run(
+            [
+                "pdftoppm",
+                "-jpeg",
+                "-r",
+                str(dpi),
+                "-f",
+                "1",
+                "-l",
+                str(max_pages),
+                str(qpath),
+                str(prefix),
+            ],
+            check=True,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
+        )
+        encoded: list[str] = []
+        for img_path in sorted(Path(tmpdir).glob("page-*.jpg"), key=_page_sort_key):
+            with Image.open(img_path) as img:
+                rgb = img.convert("RGB")
+                if max(rgb.size) > max_side:
+                    rgb.thumbnail((max_side, max_side))
+                buf = io.BytesIO()
+                rgb.save(buf, format="JPEG", quality=85)
+                encoded.append(base64.b64encode(buf.getvalue()).decode("utf-8"))
+        return encoded
+
+
 def _encode_pdf_pages(quote_id: str, qpath: Path, page_cache: Path) -> tuple[list[str], str]:
     qdir = page_cache / quote_id
-    cached = sorted(qdir.glob("page_*.jpg")) if qdir.exists() else []
+    cached = sorted(qdir.glob("page_*.jpg"), key=_page_sort_key) if qdir.exists() else []
     if cached:
         return [base64.b64encode(p.read_bytes()).decode("utf-8") for p in cached], "cache"
-    images = common.render_pdf_images(qpath, dpi=150, max_pages=6, max_side=1280)
+    try:
+        images = common.render_pdf_images(qpath, dpi=150, max_pages=6, max_side=1280)
+    except ModuleNotFoundError:
+        if not shutil.which("pdftoppm"):
+            raise
+        return _render_pdf_pdftoppm(qpath, dpi=150, max_pages=6, max_side=1280), "rendered"
     encoded: list[str] = []
     for img in images:
         buf = io.BytesIO()
@@ -350,8 +459,11 @@ def _build_user_content(
         return blocks, f"pdf_{src}:{len(pages_b64)}p"
 
     if mode == "text":
-        doc_text = md_cache.get(qid) or common.extract_plain_text(qpath, archetype)
-        src = "md_cache" if qid in md_cache else "plain_text"
+        cached_md = md_cache.get(qid, "")
+        if cached_md.strip():
+            doc_text, src = cached_md, "md_cache"
+        else:
+            doc_text, src = common.extract_plain_text(qpath, archetype), "plain_text"
     else:
         doc_text = common.extract_plain_text(qpath, archetype)
         src = "raw_txt" if qpath.suffix.lower() == ".txt" else "plain_text"
@@ -582,7 +694,16 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--skip-eval", action="store_true")
     parser.add_argument("--eval-subset", action="store_true")
-    return parser.parse_args(argv)
+    args = parser.parse_args(argv)
+    if args.limit < 0:
+        parser.error("--limit must be >= 0")
+    if args.delay < 0:
+        parser.error("--delay must be >= 0")
+    if args.max_tokens <= 0:
+        parser.error("--max-tokens must be > 0")
+    if args.thinking_budget < 0:
+        parser.error("--thinking-budget must be >= 0")
+    return args
 
 
 def main(argv: list[str] | None = None) -> None:
