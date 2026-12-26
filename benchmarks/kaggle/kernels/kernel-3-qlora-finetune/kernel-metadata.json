@@ -10,7 +10,8 @@
   "enable_internet": true,
   "machine_shape": "NvidiaTeslaT4",
   "dataset_sources": [
-    "bluethirty4u/netsuite-po-synthetic-bench-500"
+    "bluethirty4u/netsuite-po-synthetic-bench-500",
+    "bluethirty4u/netsuite-po-contender-e-lora-adapter"
   ],
   "competition_sources": [],
   "kernel_sources": [],

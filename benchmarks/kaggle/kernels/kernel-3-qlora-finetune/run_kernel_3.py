@@ -54,6 +54,24 @@ def _locate_dataset_root() -> Path:
     raise FileNotFoundError("Could not locate dataset root containing common.py")
 
 
+def _locate_pretrained_adapter() -> Path | None:
+    env_dir = os.environ.get("LORA_ADAPTER_DIR")
+    if env_dir and (Path(env_dir) / "adapter_model.safetensors").exists():
+        return Path(env_dir)
+    for cand in (
+        ADAPTER_DIR,
+        Path("/kaggle/input/netsuite-po-contender-e-lora-adapter"),
+        Path("/kaggle/input/datasets/bluethirty4u/netsuite-po-contender-e-lora-adapter"),
+    ):
+        if (cand / "adapter_model.safetensors").exists():
+            return cand
+    kaggle_input = Path("/kaggle/input")
+    if kaggle_input.exists():
+        for match in kaggle_input.rglob("adapter_model.safetensors"):
+            return match.parent
+    return None
+
+
 def _ocr_pdf_pages(quote_path: Path, ocr_engine: Any, common: Any) -> str:
     import numpy as np
 
@@ -247,7 +265,7 @@ def _infer_lora_record(
         with torch.inference_mode():
             output_ids = model.generate(
                 **inputs,
-                max_new_tokens=2048,
+                max_new_tokens=4096,
                 do_sample=False,
                 pad_token_id=tokenizer.eos_token_id,
             )
@@ -269,6 +287,7 @@ def _infer_lora_record(
 def _eval_lora_worker(
     gpu_id: int,
     dataset_root_str: str,
+    adapter_dir_str: str,
     shard_records: list[dict[str, Any]],
     shard_out_str: str,
 ) -> None:
@@ -292,14 +311,14 @@ def _eval_lora_worker(
         bnb_4bit_compute_dtype=torch.float16,
         bnb_4bit_use_double_quant=True,
     )
-    tokenizer = AutoTokenizer.from_pretrained(str(ADAPTER_DIR))
+    tokenizer = AutoTokenizer.from_pretrained(adapter_dir_str)
     base_model = AutoModelForCausalLM.from_pretrained(
         BASE_MODEL_ID,
         quantization_config=bnb_config,
         device_map="auto",
         torch_dtype=torch.float16,
     )
-    model = PeftModel.from_pretrained(base_model, str(ADAPTER_DIR))
+    model = PeftModel.from_pretrained(base_model, adapter_dir_str)
     model.eval()
 
     buf: list[dict[str, Any]] = []
@@ -326,29 +345,37 @@ def main() -> None:
     import torch
 
     WORK_DIR.mkdir(parents=True, exist_ok=True)
-    train_manifest = dataset_root / "data" / "train" / "manifest.jsonl"
     test_manifest = dataset_root / "data" / "test" / "manifest.jsonl"
-    train_records = common.load_jsonl(train_manifest)
     test_records = common.load_jsonl(test_manifest)
 
-    _build_text_cache(dataset_root, "train", train_records, common)
-    _build_text_cache(dataset_root, "test", test_records, common)
+    adapter_dir = _locate_pretrained_adapter()
+    if adapter_dir is None:
+        train_manifest = dataset_root / "data" / "train" / "manifest.jsonl"
+        train_records = common.load_jsonl(train_manifest)
+        _build_text_cache(dataset_root, "train", train_records, common)
+        train_qlora_adapter(dataset_root, train_records)
+        adapter_dir = ADAPTER_DIR
+    else:
+        print(f"[QLoRA] Using pre-trained adapter at {adapter_dir}; skipping training.", flush=True)
 
-    train_qlora_adapter(dataset_root, train_records)
+    _build_text_cache(dataset_root, "test", test_records, common)
 
     n_gpus = min(2, torch.cuda.device_count()) if torch.cuda.is_available() else 1
     shards = [test_records[i::n_gpus] for i in range(n_gpus)]
     shard_paths = [WORK_DIR / f"_qlora_eval_gpu{i}.jsonl" for i in range(n_gpus)]
-    args_list = [(str(dataset_root), shards[i], str(shard_paths[i])) for i in range(n_gpus)]
+    args_list = [
+        (str(dataset_root), str(adapter_dir), shards[i], str(shard_paths[i]))
+        for i in range(n_gpus)
+    ]
     common.run_data_parallel(_eval_lora_worker, args_list)
 
-    pred_path = WORK_DIR / "predictions.jsonl"
+    pred_path = WORK_DIR / "contender_e_qlora_predictions.jsonl"
     common.merge_shard_files(shard_paths, pred_path)
     common.run_evaluate_script(
         dataset_root,
         test_manifest,
         pred_path,
-        WORK_DIR / "summary_metrics.json",
+        WORK_DIR / "contender_e_qlora_eval.json",
     )
     print("Kernel 3 completed successfully.", flush=True)
 
