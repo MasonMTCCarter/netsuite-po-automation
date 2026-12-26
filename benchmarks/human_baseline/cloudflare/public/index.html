@@ -1,0 +1,1680 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>KU H1 Human Manual Baseline — NetSuite PO Extraction</title>
+  <style>
+    :root {
+      --ku-blue: #0051ba;
+      --ku-blue-bright: #1a6de0;
+      --ku-crimson: #e8000d;
+      --ku-crimson-dark: #b8000a;
+      --ku-gold: #ffc82d;
+      --bg: #081529;
+      --panel: #0f2240;
+      --panel-alt: #152d52;
+      --border: #254678;
+      --text: #f8fafc;
+      --muted: #9eb6d8;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      height: 100vh;
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+    }
+    .ku-stripe {
+      height: 4px;
+      background: linear-gradient(
+        90deg,
+        var(--ku-blue) 0%,
+        var(--ku-blue) 58%,
+        var(--ku-crimson) 58%,
+        var(--ku-crimson) 86%,
+        var(--ku-gold) 86%,
+        var(--ku-gold) 100%
+      );
+      flex-shrink: 0;
+    }
+    header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      padding: 10px 18px;
+      background: linear-gradient(180deg, #132b50 0%, var(--panel) 100%);
+      border-bottom: 1px solid var(--border);
+      flex-shrink: 0;
+    }
+    .brand { display: flex; align-items: center; gap: 11px; flex-wrap: wrap; }
+    .ku-mark {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      padding: 3px 8px;
+      border-radius: 5px;
+      font-size: 12px;
+      font-weight: 800;
+      letter-spacing: 0.06em;
+      background: var(--ku-blue);
+      color: #fff;
+      border: 1px solid rgba(255, 200, 45, 0.55);
+    }
+    .brand h1 { margin: 0; font-size: 15px; font-weight: 700; letter-spacing: 0.01em; }
+    .badge {
+      padding: 3px 10px;
+      border-radius: 999px;
+      font-size: 12px;
+      font-weight: 700;
+      background: var(--ku-crimson);
+      color: #ffffff;
+    }
+    .telemetry-bar {
+      display: flex;
+      align-items: center;
+      gap: 13px;
+      font-size: 12px;
+      color: var(--muted);
+    }
+    .hud-pill {
+      padding: 3px 8px;
+      border-radius: 5px;
+      background: rgba(8, 21, 41, 0.7);
+      border: 1px solid var(--border);
+      color: #dbeafe;
+    }
+    .timer {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 16px;
+      font-weight: 800;
+      color: var(--ku-gold);
+      background: var(--bg);
+      padding: 4px 11px;
+      border-radius: 6px;
+      border: 1px solid rgba(255, 200, 45, 0.5);
+    }
+    .timer.paused { color: #ff6b72; border-color: var(--ku-crimson); }
+    button, a.btn-action {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      text-decoration: none;
+      border: 1px solid var(--border);
+      background: #17345e;
+      color: var(--text);
+      padding: 6px 12px;
+      border-radius: 6px;
+      font-size: 12.5px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: background 0.12s ease, border-color 0.12s ease;
+    }
+    button:hover, a.btn-action:hover { background: #1f457a; border-color: #4b7bc0; }
+    button:disabled, a.btn-action.is-disabled {
+      opacity: 0.45;
+      cursor: not-allowed;
+      pointer-events: none;
+    }
+    button.primary {
+      background: var(--ku-blue);
+      border-color: #4c92f0;
+      color: #fff;
+      font-weight: 700;
+    }
+    button.primary:hover { background: var(--ku-blue-bright); }
+    button.danger {
+      background: transparent;
+      border-color: rgba(232, 0, 13, 0.55);
+      color: #ff8a90;
+      padding: 3px 8px;
+    }
+    button.danger:hover { background: var(--ku-crimson); color: #fff; }
+    main {
+      flex: 1;
+      display: grid;
+      grid-template-columns: 1fr 1.25fr;
+      min-height: 0;
+    }
+    .pane {
+      display: flex;
+      flex-direction: column;
+      min-height: 0;
+      position: relative;
+    }
+    .left-pane { border-right: 1px solid var(--border); background: #061020; }
+    .pane-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 8px 14px;
+      background: var(--panel-alt);
+      border-bottom: 1px solid var(--border);
+      font-size: 12.5px;
+      color: var(--muted);
+      gap: 10px;
+      flex-shrink: 0;
+    }
+    .pane-header strong { color: var(--text); }
+    .po-chip { color: var(--ku-gold); font-weight: 700; }
+    iframe#quoteFrame {
+      flex: 1;
+      width: 100%;
+      border: none;
+      background: #fff;
+    }
+    .overlay {
+      position: absolute;
+      inset: 0;
+      background: rgba(8, 21, 41, 0.96);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      text-align: center;
+      padding: 28px;
+      z-index: 20;
+    }
+    .overlay.hidden { display: none; }
+    .overlay h2 { margin: 0 0 8px; font-size: 20px; color: #ffffff; }
+    .overlay p { margin: 0 0 18px; color: var(--muted); max-width: 450px; line-height: 1.5; }
+    .viewport-banner {
+      background: rgba(232, 0, 13, 0.16);
+      border: 1px solid var(--ku-crimson);
+      border-left: 4px solid var(--ku-crimson);
+      color: #ffd7da;
+      padding: 10px 14px;
+      border-radius: 7px;
+      font-size: 12.5px;
+      line-height: 1.45;
+      margin-bottom: 14px;
+      max-width: 520px;
+      text-align: left;
+    }
+    .viewport-banner.hidden { display: none; }
+    .right-body {
+      flex: 1;
+      overflow-y: auto;
+      padding: 14px 16px 24px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+    .meta-row {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 14px;
+      padding: 10px 12px;
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-left: 3px solid var(--ku-blue);
+      border-radius: 8px;
+      font-size: 12.5px;
+    }
+    .meta-row label { display: flex; align-items: center; gap: 6px; color: var(--muted); }
+    .meta-row input[type="text"] {
+      width: 125px;
+      padding: 5px 8px;
+      background: var(--bg);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 5px;
+      font-size: 12.5px;
+    }
+    .meta-row input[type="text"]:focus {
+      outline: none;
+      border-color: var(--ku-gold);
+      box-shadow: 0 0 0 2px rgba(255, 200, 45, 0.22);
+    }
+    .table-wrap {
+      overflow-x: auto;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      background: var(--panel);
+    }
+    table.entry-grid {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 12px;
+    }
+    table.entry-grid th {
+      background: var(--panel-alt);
+      color: #c6daf7;
+      font-weight: 700;
+      text-align: left;
+      padding: 7px 6px;
+      border-bottom: 1px solid var(--border);
+      white-space: nowrap;
+    }
+    table.entry-grid td {
+      padding: 4px;
+      border-bottom: 1px solid #1b365f;
+    }
+    table.entry-grid input {
+      width: 100%;
+      min-width: 58px;
+      padding: 5px 6px;
+      background: var(--bg);
+      color: var(--text);
+      border: 1px solid #22406e;
+      border-radius: 4px;
+      font-size: 12px;
+    }
+    table.entry-grid input:focus {
+      outline: none;
+      border-color: var(--ku-gold);
+      box-shadow: 0 0 0 2px rgba(255, 200, 45, 0.2);
+    }
+    .col-sm { width: 64px; }
+    .col-md { width: 92px; }
+    .col-lg { min-width: 155px; }
+    .grid-actions {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      font-size: 12px;
+      color: var(--muted);
+    }
+    .survey-box {
+      padding: 12px;
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-left: 3px solid var(--ku-crimson);
+      border-radius: 8px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .difficulty-group {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+      font-size: 12.5px;
+    }
+    .diff-btn {
+      padding: 5px 10px;
+      border-radius: 6px;
+      border: 1px solid var(--border);
+      background: var(--bg);
+      color: var(--muted);
+    }
+    .diff-btn.active {
+      background: var(--ku-crimson);
+      border-color: #ff5c66;
+      color: #fff;
+      font-weight: 700;
+    }
+    textarea#notesInput {
+      width: 100%;
+      min-height: 46px;
+      padding: 7px 9px;
+      background: var(--bg);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      font-family: inherit;
+      font-size: 12.5px;
+      resize: vertical;
+    }
+    textarea#notesInput:focus {
+      outline: none;
+      border-color: var(--ku-gold);
+    }
+    .submit-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+    .error-msg { color: #ff8a90; font-size: 12.5px; font-weight: 500; }
+    .modal-backdrop {
+      position: fixed;
+      inset: 0;
+      background: rgba(4, 11, 24, 0.9);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 20px;
+      z-index: 50;
+      overflow-y: auto;
+    }
+    .modal-backdrop.hidden { display: none; }
+    .modal-card {
+      width: 100%;
+      max-width: 580px;
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-top: 4px solid var(--ku-blue);
+      border-radius: 10px;
+      padding: 24px 26px;
+      box-shadow: 0 20px 48px rgba(0, 0, 0, 0.45);
+    }
+    .modal-card h2 { margin: 0 0 8px; font-size: 20px; color: #fff; }
+    .modal-card p { margin: 0 0 14px; font-size: 13px; color: var(--muted); line-height: 1.5; }
+    .intake-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 12px;
+      margin: 14px 0;
+    }
+    .intake-field { display: flex; flex-direction: column; gap: 5px; font-size: 12.5px; color: #dbeafe; }
+    .intake-field.full { grid-column: 1 / -1; }
+    .intake-field input, .intake-field select {
+      padding: 8px 10px;
+      background: var(--bg);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      font-size: 13px;
+    }
+    .intake-field input:focus, .intake-field select:focus {
+      outline: none;
+      border-color: var(--ku-gold);
+    }
+    .consent-box {
+      display: flex;
+      align-items: flex-start;
+      gap: 10px;
+      padding: 12px;
+      background: rgba(8, 21, 41, 0.65);
+      border: 1px solid var(--border);
+      border-left: 3px solid var(--ku-gold);
+      border-radius: 7px;
+      font-size: 12.5px;
+      line-height: 1.45;
+      color: #e2e8f0;
+      margin: 14px 0;
+      cursor: pointer;
+    }
+    .consent-box input[type="checkbox"] {
+      margin-top: 3px;
+      flex-shrink: 0;
+      width: 16px;
+      height: 16px;
+      accent-color: var(--ku-blue);
+    }
+    .modal-actions {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      margin-top: 14px;
+    }
+    .summary-screen {
+      flex: 1;
+      overflow-y: auto;
+      padding: 28px 36px;
+      max-width: 1040px;
+      margin: 0 auto;
+      width: 100%;
+    }
+    .summary-screen.hidden { display: none; }
+    .pid-box {
+      display: inline-flex;
+      align-items: center;
+      gap: 10px;
+      padding: 10px 14px;
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-left: 3px solid var(--ku-gold);
+      border-radius: 8px;
+      margin-bottom: 16px;
+      font-size: 13px;
+    }
+    .pid-box code {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      color: var(--ku-gold);
+      font-size: 13px;
+    }
+    .kpi-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(175px, 1fr));
+      gap: 12px;
+      margin: 18px 0 24px;
+    }
+    .kpi-card {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-top: 3px solid var(--ku-blue);
+      border-radius: 8px;
+      padding: 14px;
+    }
+    .kpi-card.crimson { border-top-color: var(--ku-crimson); }
+    .kpi-card.gold { border-top-color: var(--ku-gold); }
+    .kpi-card .label { font-size: 11.5px; color: var(--muted); margin-bottom: 4px; }
+    .kpi-card .val { font-size: 21px; font-weight: 800; color: var(--ku-gold); }
+    table.stats-table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 12.5px;
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      overflow: hidden;
+      margin-bottom: 22px;
+    }
+    table.stats-table th, table.stats-table td {
+      padding: 8px 10px;
+      border-bottom: 1px solid #1b365f;
+      text-align: right;
+    }
+    table.stats-table th:first-child, table.stats-table td:first-child { text-align: left; }
+    table.stats-table th { background: var(--panel-alt); color: #dbeafe; font-weight: 700; }
+  </style>
+</head>
+<body>
+  <div class="ku-stripe"></div>
+  <header>
+    <div class="brand">
+      <span class="ku-mark">KU</span>
+      <h1>H1 Human Manual Baseline</h1>
+      <span class="badge" id="progressBadge">Loading...</span>
+      <span style="font-size:12px;color:var(--muted)" id="participantLabel"></span>
+    </div>
+    <div class="telemetry-bar">
+      <span class="hud-pill" id="liveKeys">Keys: 0</span>
+      <span class="hud-pill" id="liveRatio">Pasted: 0%</span>
+      <span class="hud-pill" id="liveBlurs">Switches: 0</span>
+      <div class="timer" id="timerDisplay">00:00.0</div>
+      <button id="pauseBtn" disabled>Pause (Alt+P)</button>
+    </div>
+  </header>
+
+  <div class="modal-backdrop hidden" id="intakeModal" role="dialog" aria-modal="true" aria-labelledby="intakeTitle">
+    <div class="modal-card">
+      <div style="display:flex;align-items:center;gap:10px;margin-bottom:10px;">
+        <span class="ku-mark">KU</span>
+        <span style="font-size:12px;color:var(--ku-gold);font-weight:700;letter-spacing:0.04em;">
+          SPRING 2027 UNDERGRADUATE RESEARCH SYMPOSIUM
+        </span>
+      </div>
+      <h2 id="intakeTitle">H1 Human Manual Baseline — Participant Intake</h2>
+      <p>
+        You will transcribe 10 vendor quotes into NetSuite Purchase Order format. This study collects
+        <strong>zero personally identifiable information (PII)</strong>: no names, emails, or IP
+        addresses are stored — only an anonymous random session UUID, your optional intake metadata,
+        your line-item entries, and interaction timing telemetry.
+      </p>
+
+      <div class="viewport-banner hidden" id="intakeViewportWarn">
+        <strong>Desktop Workstation Required:</strong> Your current viewport or touch device is too
+        narrow for side-by-side quote transcription (requires width &ge; 900px on desktop, or &ge; 1024px
+        on touch devices). Please switch to a desktop/laptop monitor or widen your browser window to
+        begin.
+      </div>
+
+      <div class="intake-grid">
+        <label class="intake-field">
+          Cohort / Invite Code (optional)
+          <input type="text" id="cohortCodeInput" maxlength="64" placeholder="e.g., KU-PROC-2027" />
+        </label>
+        <label class="intake-field">
+          Procurement / ERP Experience
+          <select id="experienceSelect">
+            <option value="">Prefer not to say</option>
+            <option value="none">None / First time</option>
+            <option value="student_academic">Student / Academic</option>
+            <option value="industry_1_3y">Industry (1–3 years)</option>
+            <option value="industry_3plus">Industry (3+ years)</option>
+          </select>
+        </label>
+        <label class="intake-field full">
+          Monitor &amp; Input Setup
+          <select id="inputSetupSelect">
+            <option value="">Prefer not to say</option>
+            <option value="laptop_trackpad">Laptop + Trackpad</option>
+            <option value="laptop_mouse">Laptop + External Mouse</option>
+            <option value="single_desktop">Single Desktop Monitor + Mouse</option>
+            <option value="dual_monitor">Dual / Ultrawide Monitor + Mouse</option>
+          </select>
+        </label>
+      </div>
+
+      <label class="consent-box">
+        <input type="checkbox" id="consentCheckbox" />
+        <span>
+          <strong>Informed Consent:</strong> I voluntarily agree to participate in this anonymous
+          KU Spring 2027 Undergraduate Research Symposium benchmark study. I understand that no PII
+          is collected and that my anonymized entries and timing metrics will be used for aggregate
+          research reporting.
+        </span>
+      </label>
+
+      <div class="modal-actions">
+        <span class="error-msg" id="intakeErrorMsg"></span>
+        <button type="button" class="primary" id="beginStudyBtn" disabled style="padding:10px 22px;font-size:13.5px;">
+          Begin Study
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <main id="workspace">
+    <section class="pane left-pane">
+      <div class="pane-header">
+        <div>
+          <strong id="quoteTitle">Quote Document</strong>
+          <span id="quoteFileInfo" style="margin-left:8px;"></span>
+        </div>
+        <a id="downloadQuoteBtn" class="btn-action is-disabled" href="#" download aria-disabled="true">
+          Download Quote
+        </a>
+      </div>
+      <iframe id="quoteFrame" title="Vendor Quote Preview"></iframe>
+      <div class="overlay" id="preStartOverlay">
+        <div class="viewport-banner hidden" id="resumeViewportWarn">
+          <strong>Desktop Workstation Required:</strong> Please widen your browser window to at least
+          900px (1024px on touch devices) before starting the next quote.
+        </div>
+        <h2 id="readyHeading">Ready for Next Quote</h2>
+        <p id="readySubtext">
+          Click <strong>Start Quote</strong> to reveal the vendor quote and begin the active timer.
+          Extract all purchasable line items into NetSuite format, exclude freight/tax from line items
+          (put shipping in the Shipping Cost box), and leave PR # blank if not shown.
+        </p>
+        <button class="primary" id="startQuoteBtn" disabled style="padding:10px 24px;font-size:14px;">
+          Start Quote
+        </button>
+      </div>
+      <div class="overlay hidden" id="pausedOverlay">
+        <h2>Timer Paused</h2>
+        <p>The document is hidden while paused so active timing and field dwell stats stay clean.</p>
+        <button class="primary" id="resumeOverlayBtn" style="padding:10px 24px;font-size:14px;">
+          Resume Quote
+        </button>
+      </div>
+    </section>
+
+    <section class="pane">
+      <div class="pane-header">
+        <div><strong>NetSuite PO Entry</strong> &nbsp;|&nbsp; PO #: <span class="po-chip" id="poNumberLabel">—</span></div>
+        <span style="font-size:11.5px;">Shortcuts: Tab = next cell, Ctrl/Cmd+Enter = add row</span>
+      </div>
+      <div class="right-body">
+        <div class="meta-row">
+          <label>
+            Shipping Cost ($):
+            <input type="text" id="shippingInput" data-field="shipping_cost" maxlength="64" placeholder="blank if none" disabled />
+          </label>
+          <label style="cursor:pointer;">
+            <input type="checkbox" id="autoCalcToggle" disabled />
+            Auto-calc Amount (Qty &times; Cost)
+          </label>
+        </div>
+
+        <div class="table-wrap">
+          <table class="entry-grid">
+            <thead>
+              <tr>
+                <th>#</th>
+                <th class="col-sm">Line Item</th>
+                <th class="col-md">PR #</th>
+                <th class="col-md">MPN</th>
+                <th class="col-lg">Item Description</th>
+                <th class="col-sm">Qty</th>
+                <th class="col-md">Cost Price</th>
+                <th class="col-md">Amount</th>
+                <th class="col-sm">Conf.</th>
+                <th></th>
+              </tr>
+            </thead>
+            <tbody id="itemsBody"></tbody>
+          </table>
+        </div>
+
+        <div class="grid-actions">
+          <button id="addRowBtn" disabled>+ Add Line Item</button>
+          <span id="rowCountLabel">0 row(s)</span>
+        </div>
+
+        <div class="survey-box">
+          <div class="difficulty-group">
+            <span style="color:var(--muted);">Difficulty (required):</span>
+            <button type="button" class="diff-btn" data-diff="1">1 Very Easy</button>
+            <button type="button" class="diff-btn" data-diff="2">2 Easy</button>
+            <button type="button" class="diff-btn" data-diff="3">3 Moderate</button>
+            <button type="button" class="diff-btn" data-diff="4">4 Hard</button>
+            <button type="button" class="diff-btn" data-diff="5">5 Very Hard</button>
+          </div>
+          <textarea id="notesInput" maxlength="2000" placeholder="Optional notes (e.g., blurry scan, split shipment, math typo on quote)..." disabled></textarea>
+        </div>
+
+        <div class="submit-row">
+          <span class="error-msg" id="errorMsg"></span>
+          <button class="primary" id="submitBtn" disabled style="padding:9px 22px;font-size:13.5px;">
+            Submit &amp; Next Quote
+          </button>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <section class="summary-screen hidden" id="summaryScreen">
+    <h2 style="margin-top:0;">KU H1 Human Baseline Complete</h2>
+    <p style="color:var(--muted);" id="summarySubtitle">
+      Thank you for participating in the KU Spring 2027 Undergraduate Research Symposium benchmark.
+      Your anonymized entries have been recorded. Below is your personal timing and effort summary.
+    </p>
+    <div class="pid-box">
+      <span>Anonymous Participant ID:</span>
+      <code id="summaryPidCode">—</code>
+      <button type="button" id="copyPidBtn">Copy ID</button>
+      <span id="copyPidStatus" style="font-size:12px;color:#9eb6d8;"></span>
+    </div>
+    <div class="kpi-grid" id="kpiGrid"></div>
+    <h3 style="margin-bottom:8px;">Personal Per-Field Effort Breakdown</h3>
+    <table class="stats-table" id="perFieldTable">
+      <thead>
+        <tr>
+          <th>Field</th>
+          <th>Dwell (s)</th>
+          <th>Dwell %</th>
+          <th>Focuses</th>
+          <th>Keystrokes</th>
+          <th>Backspace %</th>
+          <th>Typed Chars</th>
+          <th>Pasted Chars</th>
+          <th>Pasted %</th>
+        </tr>
+      </thead>
+      <tbody id="perFieldBody"></tbody>
+    </table>
+  </section>
+
+  <script>
+    const PARTICIPANT_STORAGE_KEY = "ku_h1_participant_id";
+    let memoryParticipantId = null;
+
+    const state = {
+      participantId: null,
+      registered: false,
+      manifestQuotes: new Map(),
+      quoteOrder: [],
+      completedQuoteIds: new Set(),
+      submittedTelemetry: [],
+      currentQuote: null,
+      active: false,
+      paused: false,
+      startedAtMs: null,
+      pauseStartedAtMs: null,
+      pausedMsTotal: 0,
+      firstInputAtMs: null,
+      timerHandle: null,
+      difficulty: null,
+      focusedField: null,
+      focusStartedAtMs: null,
+      quoteSeq: 0,
+      wasExternallyBlurred: false,
+      pendingPaste: null,
+      pendingDrop: null,
+      telemetry: null,
+    };
+
+    function escapeHtml(val) {
+      return String(val ?? "")
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;")
+        .replace(/'/g, "&#39;");
+    }
+
+    function generateParticipantId() {
+      if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+        return crypto.randomUUID();
+      }
+      const rand = () => Math.floor((1 + Math.random()) * 0x10000).toString(16).slice(1);
+      return `p_${Date.now().toString(36)}_${rand()}${rand()}${rand()}`;
+    }
+
+    function loadOrCreateParticipantId() {
+      let stored = null;
+      try {
+        stored = window.localStorage.getItem(PARTICIPANT_STORAGE_KEY);
+      } catch {
+        stored = memoryParticipantId;
+      }
+      if (stored && /^[A-Za-z0-9_-]{8,64}$/.test(stored)) {
+        memoryParticipantId = stored;
+        return stored;
+      }
+      const fresh = generateParticipantId();
+      memoryParticipantId = fresh;
+      try {
+        window.localStorage.setItem(PARTICIPANT_STORAGE_KEY, fresh);
+      } catch {
+        // Fallback to in-memory ID when localStorage is blocked
+      }
+      return fresh;
+    }
+
+    function isViewportBlocked() {
+      const w = window.innerWidth || 0;
+      const touch = (navigator.maxTouchPoints || 0) > 0;
+      return w < 900 || (touch && w < 1024);
+    }
+
+    function detectDeviceClass() {
+      const w = window.innerWidth || 0;
+      const touch = (navigator.maxTouchPoints || 0) > 0;
+      if (w < 900) return "narrow_viewport";
+      if (touch && w < 1024) return "touch_small";
+      if (touch) return "touch_large";
+      return "desktop";
+    }
+
+    const els = {
+      workspace: document.getElementById("workspace"),
+      summaryScreen: document.getElementById("summaryScreen"),
+      progressBadge: document.getElementById("progressBadge"),
+      participantLabel: document.getElementById("participantLabel"),
+      timerDisplay: document.getElementById("timerDisplay"),
+      pauseBtn: document.getElementById("pauseBtn"),
+      liveKeys: document.getElementById("liveKeys"),
+      liveRatio: document.getElementById("liveRatio"),
+      liveBlurs: document.getElementById("liveBlurs"),
+      intakeModal: document.getElementById("intakeModal"),
+      intakeViewportWarn: document.getElementById("intakeViewportWarn"),
+      cohortCodeInput: document.getElementById("cohortCodeInput"),
+      experienceSelect: document.getElementById("experienceSelect"),
+      inputSetupSelect: document.getElementById("inputSetupSelect"),
+      consentCheckbox: document.getElementById("consentCheckbox"),
+      intakeErrorMsg: document.getElementById("intakeErrorMsg"),
+      beginStudyBtn: document.getElementById("beginStudyBtn"),
+      resumeViewportWarn: document.getElementById("resumeViewportWarn"),
+      quoteTitle: document.getElementById("quoteTitle"),
+      quoteFileInfo: document.getElementById("quoteFileInfo"),
+      quoteFrame: document.getElementById("quoteFrame"),
+      downloadQuoteBtn: document.getElementById("downloadQuoteBtn"),
+      preStartOverlay: document.getElementById("preStartOverlay"),
+      pausedOverlay: document.getElementById("pausedOverlay"),
+      readyHeading: document.getElementById("readyHeading"),
+      startQuoteBtn: document.getElementById("startQuoteBtn"),
+      resumeOverlayBtn: document.getElementById("resumeOverlayBtn"),
+      poNumberLabel: document.getElementById("poNumberLabel"),
+      shippingInput: document.getElementById("shippingInput"),
+      autoCalcToggle: document.getElementById("autoCalcToggle"),
+      itemsBody: document.getElementById("itemsBody"),
+      addRowBtn: document.getElementById("addRowBtn"),
+      rowCountLabel: document.getElementById("rowCountLabel"),
+      notesInput: document.getElementById("notesInput"),
+      errorMsg: document.getElementById("errorMsg"),
+      submitBtn: document.getElementById("submitBtn"),
+      summaryPidCode: document.getElementById("summaryPidCode"),
+      copyPidBtn: document.getElementById("copyPidBtn"),
+      copyPidStatus: document.getElementById("copyPidStatus"),
+      kpiGrid: document.getElementById("kpiGrid"),
+      perFieldBody: document.getElementById("perFieldBody"),
+    };
+
+    function syncViewportGate() {
+      const blocked = isViewportBlocked();
+      els.intakeViewportWarn.classList.toggle("hidden", !blocked);
+      els.resumeViewportWarn.classList.toggle("hidden", !blocked);
+      els.beginStudyBtn.disabled = blocked || !els.consentCheckbox.checked;
+      if (!state.active) {
+        els.startQuoteBtn.disabled = blocked || !state.registered || !state.currentQuote;
+      }
+    }
+
+    function setDownloadEnabled(enabled, quoteObj = null) {
+      if (enabled && quoteObj) {
+        els.downloadQuoteBtn.href = quoteObj.download_url;
+        els.downloadQuoteBtn.setAttribute(
+          "download",
+          `${quoteObj.quote_id}${quoteObj.file_ext || ""}`
+        );
+        els.downloadQuoteBtn.classList.remove("is-disabled");
+        els.downloadQuoteBtn.setAttribute("aria-disabled", "false");
+      } else {
+        els.downloadQuoteBtn.href = "#";
+        els.downloadQuoteBtn.removeAttribute("download");
+        els.downloadQuoteBtn.classList.add("is-disabled");
+        els.downloadQuoteBtn.setAttribute("aria-disabled", "true");
+      }
+    }
+
+    function ensureFieldSlot(fname) {
+      const map = state.telemetry.per_field_stats;
+      if (!map[fname]) {
+        map[fname] = {
+          dwell_time_s: 0,
+          focus_entries: 0,
+          edit_count: 0,
+          keystrokes: 0,
+          backspaces: 0,
+          typed_chars: 0,
+          pasted_chars: 0,
+          paste_events: 0,
+        };
+      }
+      return map[fname];
+    }
+
+    function flushFocusedFieldDwell() {
+      if (state.focusedField && state.focusStartedAtMs !== null) {
+        const deltaS = Math.max(0, (performance.now() - state.focusStartedAtMs) / 1000);
+        const slot = ensureFieldSlot(state.focusedField);
+        slot.dwell_time_s = Number((slot.dwell_time_s + deltaS).toFixed(4));
+      }
+      state.focusStartedAtMs = null;
+    }
+
+    function resetTelemetry() {
+      flushFocusedFieldDwell();
+      state.quoteSeq += 1;
+      state.wasExternallyBlurred = false;
+      state.pendingPaste = null;
+      state.pendingDrop = null;
+      state.active = false;
+      state.paused = false;
+      state.startedAtMs = null;
+      state.pauseStartedAtMs = null;
+      state.pausedMsTotal = 0;
+      state.firstInputAtMs = null;
+      state.difficulty = null;
+      state.focusedField = null;
+      state.focusStartedAtMs = null;
+      state.telemetry = {
+        keystrokes: 0,
+        backspaces: 0,
+        typed_chars: 0,
+        pasted_chars: 0,
+        paste_events: 0,
+        row_adds: 0,
+        row_deletes: 0,
+        focus_blur_count: 0,
+        pause_count: 0,
+        external_open_count: 0,
+        used_auto_calc: false,
+        per_field_edit_counts: {},
+        per_field_stats: {},
+      };
+      document.querySelectorAll(".diff-btn").forEach((b) => b.classList.remove("active"));
+      updateTelemetryHud();
+      els.timerDisplay.textContent = "00:00.0";
+      els.timerDisplay.classList.remove("paused");
+    }
+
+    function activeElapsedMs() {
+      if (!state.startedAtMs) return 0;
+      const now = state.paused && state.pauseStartedAtMs ? state.pauseStartedAtMs : performance.now();
+      return Math.max(0, now - state.startedAtMs - state.pausedMsTotal);
+    }
+
+    function formatTimer(ms) {
+      const totalSec = ms / 1000;
+      const mins = Math.floor(totalSec / 60);
+      const secs = (totalSec % 60).toFixed(1).padStart(4, "0");
+      return `${String(mins).padStart(2, "0")}:${secs}`;
+    }
+
+    function updateTelemetryHud() {
+      const t = state.telemetry;
+      if (!t) return;
+      const totalChars = t.typed_chars + t.pasted_chars;
+      const pastedPct = totalChars > 0 ? Math.round((t.pasted_chars / totalChars) * 100) : 0;
+      els.liveKeys.textContent = `Keys: ${t.keystrokes}`;
+      els.liveRatio.textContent = `Pasted: ${pastedPct}% (${t.pasted_chars}p / ${t.typed_chars}t)`;
+      els.liveBlurs.textContent = `Switches: ${t.focus_blur_count}`;
+    }
+
+    function markFirstInput() {
+      if (state.active && !state.paused && state.firstInputAtMs === null) {
+        state.firstInputAtMs = activeElapsedMs();
+      }
+    }
+
+    function setFormEnabled(enabled) {
+      els.shippingInput.disabled = !enabled;
+      els.autoCalcToggle.disabled = !enabled;
+      els.addRowBtn.disabled = !enabled;
+      els.notesInput.disabled = !enabled;
+      els.submitBtn.disabled = !enabled;
+      els.pauseBtn.disabled = !enabled;
+      setDownloadEnabled(enabled, state.currentQuote);
+      els.itemsBody.querySelectorAll("input, button").forEach((el) => {
+        el.disabled = !enabled;
+      });
+      document.querySelectorAll(".diff-btn").forEach((btn) => {
+        btn.disabled = !enabled;
+      });
+    }
+
+    function createRow(lineNum) {
+      const tr = document.createElement("tr");
+      tr.innerHTML = `
+        <td class="row-idx" style="color:var(--muted);text-align:center;">${lineNum}</td>
+        <td><input type="text" data-field="Line Item" maxlength="64" value="${lineNum}" /></td>
+        <td><input type="text" data-field="PR #" maxlength="128" placeholder="" /></td>
+        <td><input type="text" data-field="Manufacturer Part Number" maxlength="256" placeholder="MPN" /></td>
+        <td><input type="text" data-field="Item Description" maxlength="2000" placeholder="Description" /></td>
+        <td><input type="text" data-field="Qty" maxlength="64" placeholder="0" /></td>
+        <td><input type="text" data-field="Cost Price" maxlength="64" placeholder="0.00" /></td>
+        <td><input type="text" data-field="Amount" maxlength="64" placeholder="0.00" /></td>
+        <td><input type="text" data-field="Confidence Score" maxlength="32" value="1.0" /></td>
+        <td><button type="button" class="danger del-row-btn" title="Delete row">&times;</button></td>
+      `;
+      tr.querySelector(".del-row-btn").addEventListener("click", () => {
+        if (els.itemsBody.children.length <= 1) return;
+        tr.remove();
+        if (state.active) state.telemetry.row_deletes += 1;
+        renumberRows();
+      });
+      tr.querySelectorAll("input").forEach((inp) => {
+        bindFieldTelemetry(inp);
+        const f = inp.dataset.field;
+        if (f === "Qty" || f === "Cost Price") {
+          inp.addEventListener("input", () => maybeAutoCalcRow(tr));
+        }
+      });
+      return tr;
+    }
+
+    function maybeAutoCalcRow(tr) {
+      if (!els.autoCalcToggle.checked) return;
+      const parseClean = (s) => parseFloat(String(s || "").replace(/[$,\s]/g, ""));
+      const qty = parseClean(tr.querySelector('[data-field="Qty"]').value);
+      const cost = parseClean(tr.querySelector('[data-field="Cost Price"]').value);
+      const amtInput = tr.querySelector('[data-field="Amount"]');
+      if (Number.isFinite(qty) && Number.isFinite(cost)) {
+        amtInput.value = (qty * cost).toFixed(2);
+        amtInput.dataset.prevLen = String(amtInput.value.length);
+      }
+    }
+
+    function renumberRows() {
+      Array.from(els.itemsBody.children).forEach((tr, idx) => {
+        tr.querySelector(".row-idx").textContent = String(idx + 1);
+      });
+      els.rowCountLabel.textContent = `${els.itemsBody.children.length} row(s)`;
+    }
+
+    function consumePendingTransfer(tokenKey, inputEl, e, posDelta) {
+      const token = state[tokenKey];
+      const now = performance.now();
+      if (token && token.target === inputEl && now - token.ts <= 250) {
+        state[tokenKey] = null;
+        return token.chars;
+      }
+      if (typeof e.data === "string") return e.data.length;
+      return posDelta;
+    }
+
+    function bindFieldTelemetry(inputEl) {
+      const fname = inputEl.dataset.field || "other";
+      inputEl.dataset.prevLen = String(inputEl.value.length);
+      inputEl.addEventListener("focus", () => {
+        if (!state.active || state.paused) return;
+        flushFocusedFieldDwell();
+        state.focusedField = fname;
+        state.focusStartedAtMs = performance.now();
+        ensureFieldSlot(fname).focus_entries += 1;
+        inputEl.dataset.prevLen = String(inputEl.value.length);
+      });
+      inputEl.addEventListener("blur", () => {
+        if (!state.active || state.paused) return;
+        flushFocusedFieldDwell();
+        if (state.focusedField === fname) state.focusedField = null;
+      });
+      inputEl.addEventListener("keydown", (e) => {
+        if (!state.active || state.paused) return;
+        markFirstInput();
+        const slot = ensureFieldSlot(fname);
+        state.telemetry.keystrokes += 1;
+        slot.keystrokes += 1;
+        if (e.key === "Backspace" || e.key === "Delete") {
+          state.telemetry.backspaces += 1;
+          slot.backspaces += 1;
+        }
+        updateTelemetryHud();
+      });
+      inputEl.addEventListener("paste", (e) => {
+        if (!state.active || state.paused) return;
+        markFirstInput();
+        const pastedText = (e.clipboardData || window.clipboardData)?.getData("text") || "";
+        state.pendingPaste = {
+          target: inputEl,
+          chars: pastedText.length,
+          ts: performance.now(),
+        };
+      });
+      inputEl.addEventListener("drop", (e) => {
+        if (!state.active || state.paused) return;
+        markFirstInput();
+        const droppedText = e.dataTransfer?.getData("text") || "";
+        state.pendingDrop = {
+          target: inputEl,
+          chars: droppedText.length,
+          ts: performance.now(),
+        };
+      });
+      inputEl.addEventListener("compositionstart", () => {
+        if (!state.active || state.paused) return;
+        inputEl.dataset.composing = "1";
+        inputEl.dataset.compStartLen = String(inputEl.value.length);
+      });
+      inputEl.addEventListener("compositionend", () => {
+        delete inputEl.dataset.composing;
+        if (!state.active || state.paused) {
+          inputEl.dataset.prevLen = String(inputEl.value.length);
+          return;
+        }
+        const compStartLen = Number(inputEl.dataset.compStartLen ?? inputEl.dataset.prevLen ?? "0");
+        const delta = Math.max(0, inputEl.value.length - compStartLen);
+        if (delta > 0) {
+          markFirstInput();
+          const slot = ensureFieldSlot(fname);
+          state.telemetry.typed_chars += delta;
+          slot.typed_chars += delta;
+          updateTelemetryHud();
+        }
+        inputEl.dataset.prevLen = String(inputEl.value.length);
+      });
+      inputEl.addEventListener("input", (e) => {
+        const curLen = inputEl.value.length;
+        if (!state.active || state.paused) {
+          inputEl.dataset.prevLen = String(curLen);
+          return;
+        }
+        markFirstInput();
+        const counts = state.telemetry.per_field_edit_counts;
+        counts[fname] = (counts[fname] || 0) + 1;
+        const slot = ensureFieldSlot(fname);
+        slot.edit_count += 1;
+
+        const prevLen = Number(inputEl.dataset.prevLen ?? "0");
+        const posDelta = Math.max(0, curLen - prevLen);
+        const inputType = e.inputType || "";
+        const now = performance.now();
+
+        if (inputType === "insertCompositionText" || inputEl.dataset.composing === "1") {
+          // Handled on compositionend
+        } else if (
+          inputType === "insertFromPaste" ||
+          inputType === "insertFromPasteAsQuotation"
+        ) {
+          const chars = consumePendingTransfer("pendingPaste", inputEl, e, posDelta);
+          state.telemetry.paste_events += 1;
+          slot.paste_events += 1;
+          state.telemetry.pasted_chars += chars;
+          slot.pasted_chars += chars;
+        } else if (inputType === "insertFromDrop") {
+          const chars = consumePendingTransfer("pendingDrop", inputEl, e, posDelta);
+          state.telemetry.paste_events += 1;
+          slot.paste_events += 1;
+          state.telemetry.pasted_chars += chars;
+          slot.pasted_chars += chars;
+        } else if (
+          inputType === "historyUndo" ||
+          inputType === "historyRedo" ||
+          inputType.startsWith("delete")
+        ) {
+          // Undo/redo/deletion do not count as inserted typed or pasted chars
+        } else if (
+          inputType === "" &&
+          state.pendingPaste &&
+          state.pendingPaste.target === inputEl &&
+          now - state.pendingPaste.ts <= 250
+        ) {
+          const chars = consumePendingTransfer("pendingPaste", inputEl, e, posDelta);
+          state.telemetry.paste_events += 1;
+          slot.paste_events += 1;
+          state.telemetry.pasted_chars += chars;
+          slot.pasted_chars += chars;
+        } else if (
+          inputType === "" &&
+          state.pendingDrop &&
+          state.pendingDrop.target === inputEl &&
+          now - state.pendingDrop.ts <= 250
+        ) {
+          const chars = consumePendingTransfer("pendingDrop", inputEl, e, posDelta);
+          state.telemetry.paste_events += 1;
+          slot.paste_events += 1;
+          state.telemetry.pasted_chars += chars;
+          slot.pasted_chars += chars;
+        } else if (
+          inputType === "insertText" ||
+          inputType === "insertReplacementText" ||
+          inputType === "" ||
+          inputType.startsWith("insert")
+        ) {
+          const chars = typeof e.data === "string" && e.data.length > 0 ? e.data.length : posDelta;
+          state.telemetry.typed_chars += chars;
+          slot.typed_chars += chars;
+        }
+
+        inputEl.dataset.prevLen = String(curLen);
+        updateTelemetryHud();
+      });
+    }
+
+    function populateBlankForm() {
+      els.shippingInput.value = "";
+      els.shippingInput.dataset.prevLen = "0";
+      delete els.shippingInput.dataset.composing;
+      els.notesInput.value = "";
+      els.errorMsg.textContent = "";
+      els.autoCalcToggle.checked = false;
+      els.itemsBody.innerHTML = "";
+      els.itemsBody.appendChild(createRow(1));
+      renumberRows();
+      setFormEnabled(false);
+    }
+
+    function applyFrameSandbox(fileExt) {
+      if (fileExt === ".pdf") {
+        els.quoteFrame.removeAttribute("sandbox");
+      } else {
+        els.quoteFrame.setAttribute("sandbox", "");
+      }
+    }
+
+    function computeNextPendingQuote() {
+      for (let i = 0; i < state.quoteOrder.length; i += 1) {
+        const qid = state.quoteOrder[i];
+        if (!state.completedQuoteIds.has(qid)) {
+          const meta = state.manifestQuotes.get(qid);
+          if (meta) {
+            return {
+              ...meta,
+              index: i + 1,
+              total: state.quoteOrder.length,
+            };
+          }
+        }
+      }
+      return null;
+    }
+
+    function renderCurrentQuote() {
+      resetTelemetry();
+      populateBlankForm();
+
+      const total = state.quoteOrder.length;
+      const completed = state.quoteOrder.filter((qid) => state.completedQuoteIds.has(qid)).length;
+      els.participantLabel.textContent = `Participant: ${state.participantId.slice(0, 8)}...`;
+      els.progressBadge.textContent = `${completed} / ${total} completed`;
+
+      state.currentQuote = computeNextPendingQuote();
+      if (!state.currentQuote) {
+        showSummaryScreen();
+        return;
+      }
+
+      const q = state.currentQuote;
+      els.quoteTitle.textContent = `Quote ${q.index} of ${q.total}`;
+      els.quoteFileInfo.textContent = `(${q.file_ext.replace(".", "").toUpperCase()} file)`;
+      els.poNumberLabel.textContent = q.po_number || "—";
+      els.readyHeading.textContent = `Ready for Quote ${q.index} of ${q.total}`;
+      applyFrameSandbox(q.file_ext);
+      els.quoteFrame.src = "about:blank";
+      setDownloadEnabled(false, null);
+      els.preStartOverlay.classList.remove("hidden");
+      els.pausedOverlay.classList.add("hidden");
+      syncViewportGate();
+    }
+
+    function startQuote() {
+      if (isViewportBlocked()) {
+        syncViewportGate();
+        return;
+      }
+      const q = state.currentQuote;
+      if (!q) return;
+      applyFrameSandbox(q.file_ext);
+      els.quoteFrame.src = q.preview_url;
+      els.preStartOverlay.classList.add("hidden");
+      state.active = true;
+      state.paused = false;
+      state.startedAtMs = performance.now();
+      setFormEnabled(true);
+      if (state.timerHandle) clearInterval(state.timerHandle);
+      state.timerHandle = setInterval(() => {
+        if (state.active) {
+          els.timerDisplay.textContent = formatTimer(activeElapsedMs());
+        }
+      }, 100);
+      const firstMpn = els.itemsBody.querySelector('[data-field="Manufacturer Part Number"]');
+      if (firstMpn) firstMpn.focus();
+    }
+
+    function togglePause() {
+      if (!state.active) return;
+      if (!state.paused) {
+        flushFocusedFieldDwell();
+        state.paused = true;
+        state.pauseStartedAtMs = performance.now();
+        state.telemetry.pause_count += 1;
+        setFormEnabled(false);
+        els.pauseBtn.disabled = false;
+        els.pausedOverlay.classList.remove("hidden");
+        els.pauseBtn.textContent = "Resume (Alt+P)";
+        els.timerDisplay.classList.add("paused");
+      } else {
+        state.pausedMsTotal += performance.now() - state.pauseStartedAtMs;
+        state.pauseStartedAtMs = null;
+        state.paused = false;
+        state.wasExternallyBlurred = false;
+        setFormEnabled(true);
+        els.pausedOverlay.classList.add("hidden");
+        els.pauseBtn.textContent = "Pause (Alt+P)";
+        els.timerDisplay.classList.remove("paused");
+        if (
+          state.focusedField &&
+          document.activeElement?.dataset?.field === state.focusedField
+        ) {
+          state.focusStartedAtMs = performance.now();
+        } else {
+          state.focusedField = null;
+        }
+      }
+    }
+
+    function collectRows() {
+      const rows = [];
+      Array.from(els.itemsBody.children).forEach((tr) => {
+        const obj = {};
+        tr.querySelectorAll("input").forEach((inp) => {
+          obj[inp.dataset.field] = inp.value;
+        });
+        const hasContent =
+          obj["Manufacturer Part Number"].trim() !== "" ||
+          obj["Item Description"].trim() !== "" ||
+          obj["Qty"].trim() !== "" ||
+          obj["Cost Price"].trim() !== "" ||
+          obj["Amount"].trim() !== "";
+        if (hasContent) rows.push(obj);
+      });
+      return rows;
+    }
+
+    async function submitQuote() {
+      els.errorMsg.textContent = "";
+      if (!state.difficulty) {
+        els.errorMsg.textContent = "Please select a 1–5 Difficulty rating before submitting.";
+        return;
+      }
+      const rows = collectRows();
+      if (rows.length === 0) {
+        els.errorMsg.textContent = "Enter at least one line item before submitting.";
+        return;
+      }
+      if (els.shippingInput.value.length > 64) {
+        els.errorMsg.textContent = "Shipping cost must be 64 characters or fewer.";
+        return;
+      }
+
+      if (state.paused) togglePause();
+      flushFocusedFieldDwell();
+      const now = performance.now();
+      const wallMs = Math.max(0, now - state.startedAtMs);
+      const activeMs = Math.max(0, wallMs - state.pausedMsTotal);
+      const q = state.currentQuote;
+
+      els.submitBtn.disabled = true;
+      const telemetryPayload = {
+        ...state.telemetry,
+        wall_time_s: Number((wallMs / 1000).toFixed(4)),
+        active_time_s: Number((activeMs / 1000).toFixed(4)),
+        paused_time_s: Number((state.pausedMsTotal / 1000).toFixed(4)),
+        time_to_first_input_s:
+          state.firstInputAtMs !== null ? Number((state.firstInputAtMs / 1000).toFixed(4)) : null,
+        difficulty_1_to_5: state.difficulty,
+        notes: els.notesInput.value,
+      };
+      const payload = {
+        participant_id: state.participantId,
+        quote_id: q.quote_id,
+        shipping_cost: els.shippingInput.value,
+        items: rows,
+        telemetry: telemetryPayload,
+      };
+
+      let resp;
+      let data;
+      try {
+        resp = await fetch("/api/submit", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+        });
+        data = await resp.json();
+      } catch {
+        els.errorMsg.textContent = "Network error while submitting. Please try again.";
+        els.submitBtn.disabled = false;
+        return;
+      }
+
+      if (!resp.ok) {
+        els.errorMsg.textContent = data?.error || "Submission failed.";
+        els.submitBtn.disabled = false;
+        return;
+      }
+
+      if (state.timerHandle) clearInterval(state.timerHandle);
+      state.completedQuoteIds = new Set(data.completed_quote_ids || []);
+      if (!data.duplicate && !state.submittedTelemetry.some((s) => s.quote_id === q.quote_id)) {
+        state.submittedTelemetry.push({
+          quote_id: q.quote_id,
+          telemetry: telemetryPayload,
+        });
+      }
+      renderCurrentQuote();
+    }
+
+    function computeMedian(values) {
+      if (!values.length) return 0;
+      const sorted = values.slice().sort((a, b) => a - b);
+      const mid = Math.floor(sorted.length / 2);
+      if (sorted.length % 2 === 0) {
+        return (sorted[mid - 1] + sorted[mid]) / 2;
+      }
+      return sorted[mid];
+    }
+
+    function showSummaryScreen() {
+      els.workspace.style.display = "none";
+      els.summaryScreen.classList.remove("hidden");
+      els.pauseBtn.disabled = true;
+      els.summaryPidCode.textContent = state.participantId;
+
+      const records = state.submittedTelemetry.map((s) => s.telemetry || {});
+      const activeTimes = records.map((t) => Number(t.active_time_s || 0));
+      const totalActiveS = activeTimes.reduce((acc, v) => acc + v, 0);
+      const meanActiveS = activeTimes.length ? totalActiveS / activeTimes.length : 0;
+      const medianActiveS = computeMedian(activeTimes);
+
+      let totalKeys = 0;
+      let totalBackspaces = 0;
+      let totalTyped = 0;
+      let totalPasted = 0;
+      let totalBlurs = 0;
+      const perField = {};
+
+      for (const t of records) {
+        totalKeys += Number(t.keystrokes || 0);
+        totalBackspaces += Number(t.backspaces || 0);
+        totalTyped += Number(t.typed_chars || 0);
+        totalPasted += Number(t.pasted_chars || 0);
+        totalBlurs += Number(t.focus_blur_count || 0);
+
+        const pfs = t.per_field_stats || {};
+        for (const [fname, s] of Object.entries(pfs)) {
+          if (!perField[fname]) {
+            perField[fname] = {
+              dwell_time_s: 0,
+              focus_entries: 0,
+              keystrokes: 0,
+              backspaces: 0,
+              typed_chars: 0,
+              pasted_chars: 0,
+            };
+          }
+          perField[fname].dwell_time_s += Number(s.dwell_time_s || 0);
+          perField[fname].focus_entries += Number(s.focus_entries || 0);
+          perField[fname].keystrokes += Number(s.keystrokes || 0);
+          perField[fname].backspaces += Number(s.backspaces || 0);
+          perField[fname].typed_chars += Number(s.typed_chars || 0);
+          perField[fname].pasted_chars += Number(s.pasted_chars || 0);
+        }
+      }
+
+      const totalChars = totalTyped + totalPasted;
+      const pastedPct = totalChars > 0 ? (totalPasted / totalChars) * 100 : 0;
+      const typedPct = totalChars > 0 ? 100 - pastedPct : 0;
+      const backspacePct = totalKeys > 0 ? (totalBackspaces / totalKeys) * 100 : 0;
+      const throughput = totalActiveS > 0 ? (records.length / (totalActiveS / 3600)) : 0;
+
+      const cards = [
+        ["Quotes Completed", `${state.completedQuoteIds.size} / ${state.quoteOrder.length}`, ""],
+        ["Total Active Time", `${totalActiveS.toFixed(1)}s`, "gold"],
+        ["Mean / Median Active", `${meanActiveS.toFixed(1)}s / ${medianActiveS.toFixed(1)}s`, ""],
+        ["Throughput", `${throughput.toFixed(1)} q/hr`, "gold"],
+        ["Total Keystrokes", `${totalKeys}`, ""],
+        ["Pasted / Typed", `${pastedPct.toFixed(1)}% / ${typedPct.toFixed(1)}%`, "crimson"],
+        ["Backspace Rate", `${backspacePct.toFixed(1)}%`, ""],
+        ["Window Switches", `${totalBlurs}`, "crimson"],
+      ];
+      els.kpiGrid.innerHTML = cards
+        .map(
+          ([k, v, cls]) =>
+            `<div class="kpi-card ${escapeHtml(cls)}"><div class="label">${escapeHtml(k)}</div><div class="val">${escapeHtml(v)}</div></div>`
+        )
+        .join("");
+
+      const totalDwellS = Object.values(perField).reduce((acc, s) => acc + s.dwell_time_s, 0);
+      const sortedFields = Object.entries(perField).sort(
+        (a, b) => b[1].dwell_time_s - a[1].dwell_time_s
+      );
+      els.perFieldBody.innerHTML = sortedFields
+        .map(([fname, s]) => {
+          const dwellShare = totalDwellS > 0 ? (s.dwell_time_s / totalDwellS) * 100 : 0;
+          const bsRate = s.keystrokes > 0 ? (s.backspaces / s.keystrokes) * 100 : 0;
+          const fChars = s.typed_chars + s.pasted_chars;
+          const fPasted = fChars > 0 ? (s.pasted_chars / fChars) * 100 : 0;
+          return `
+            <tr>
+              <td><strong>${escapeHtml(fname)}</strong></td>
+              <td>${s.dwell_time_s.toFixed(2)}</td>
+              <td>${dwellShare.toFixed(1)}%</td>
+              <td>${s.focus_entries}</td>
+              <td>${s.keystrokes}</td>
+              <td>${bsRate.toFixed(1)}%</td>
+              <td>${s.typed_chars}</td>
+              <td>${s.pasted_chars}</td>
+              <td>${fPasted.toFixed(1)}%</td>
+            </tr>
+          `;
+        })
+        .join("");
+    }
+
+    function applySessionData(sessionData) {
+      state.registered = Boolean(sessionData.registered);
+      state.quoteOrder = Array.isArray(sessionData.quote_order) ? sessionData.quote_order : [];
+      state.completedQuoteIds = new Set(sessionData.completed_quote_ids || []);
+      state.submittedTelemetry = Array.isArray(sessionData.submitted_telemetry)
+        ? sessionData.submitted_telemetry
+        : [];
+    }
+
+    async function registerParticipant() {
+      if (isViewportBlocked()) {
+        syncViewportGate();
+        return;
+      }
+      if (!els.consentCheckbox.checked) {
+        els.intakeErrorMsg.textContent = "Please check the informed consent box to continue.";
+        return;
+      }
+      els.intakeErrorMsg.textContent = "";
+      els.beginStudyBtn.disabled = true;
+
+      let resp;
+      let data;
+      try {
+        resp = await fetch("/api/session", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            participant_id: state.participantId,
+            consent_given: true,
+            cohort_code: els.cohortCodeInput.value.trim(),
+            experience_level: els.experienceSelect.value,
+            input_setup: els.inputSetupSelect.value,
+            device_class: detectDeviceClass(),
+            viewport_w: window.innerWidth || 0,
+            viewport_h: window.innerHeight || 0,
+          }),
+        });
+        data = await resp.json();
+      } catch {
+        els.intakeErrorMsg.textContent = "Network error registering session. Please retry.";
+        syncViewportGate();
+        return;
+      }
+
+      if (!resp.ok || !data.registered) {
+        els.intakeErrorMsg.textContent = data?.error || "Unable to start session.";
+        syncViewportGate();
+        return;
+      }
+
+      applySessionData(data);
+      els.intakeModal.classList.add("hidden");
+      renderCurrentQuote();
+    }
+
+    // Event wiring
+    bindFieldTelemetry(els.shippingInput);
+    els.consentCheckbox.addEventListener("change", syncViewportGate);
+    els.beginStudyBtn.addEventListener("click", registerParticipant);
+    window.addEventListener("resize", syncViewportGate);
+    els.startQuoteBtn.addEventListener("click", startQuote);
+    els.pauseBtn.addEventListener("click", togglePause);
+    els.resumeOverlayBtn.addEventListener("click", togglePause);
+    els.addRowBtn.addEventListener("click", () => {
+      const nextIdx = els.itemsBody.children.length + 1;
+      const tr = createRow(nextIdx);
+      els.itemsBody.appendChild(tr);
+      if (state.active) state.telemetry.row_adds += 1;
+      renumberRows();
+      tr.querySelector('[data-field="Manufacturer Part Number"]').focus();
+    });
+    els.autoCalcToggle.addEventListener("change", () => {
+      if (els.autoCalcToggle.checked) {
+        state.telemetry.used_auto_calc = true;
+        Array.from(els.itemsBody.children).forEach(maybeAutoCalcRow);
+      }
+    });
+    els.downloadQuoteBtn.addEventListener("click", (e) => {
+      if (!state.active || state.paused || !state.currentQuote) {
+        e.preventDefault();
+        return;
+      }
+      state.telemetry.external_open_count += 1;
+    });
+    document.querySelectorAll(".diff-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        document.querySelectorAll(".diff-btn").forEach((b) => b.classList.remove("active"));
+        btn.classList.add("active");
+        state.difficulty = Number(btn.dataset.diff);
+      });
+    });
+    els.submitBtn.addEventListener("click", submitQuote);
+    els.copyPidBtn.addEventListener("click", async () => {
+      try {
+        await navigator.clipboard.writeText(state.participantId || "");
+        els.copyPidStatus.textContent = "Copied!";
+      } catch {
+        els.copyPidStatus.textContent = "Select and copy the ID above.";
+      }
+    });
+
+    window.addEventListener("blur", () => {
+      if (!state.active || state.paused) return;
+      flushFocusedFieldDwell();
+      const seq = state.quoteSeq;
+      setTimeout(() => {
+        if (seq !== state.quoteSeq || !state.active || state.paused) return;
+        if (document.activeElement === els.quoteFrame) return;
+        if (!state.wasExternallyBlurred) {
+          state.wasExternallyBlurred = true;
+          state.telemetry.focus_blur_count += 1;
+          updateTelemetryHud();
+        }
+      }, 0);
+    });
+    document.addEventListener("visibilitychange", () => {
+      if (!state.active || state.paused) return;
+      if (document.visibilityState === "hidden") {
+        flushFocusedFieldDwell();
+        if (!state.wasExternallyBlurred) {
+          state.wasExternallyBlurred = true;
+          state.telemetry.focus_blur_count += 1;
+          updateTelemetryHud();
+        }
+      } else if (document.visibilityState === "visible") {
+        state.wasExternallyBlurred = false;
+        if (
+          state.focusedField &&
+          document.activeElement?.dataset?.field === state.focusedField
+        ) {
+          state.focusStartedAtMs = performance.now();
+        }
+      }
+    });
+    window.addEventListener("focus", () => {
+      state.wasExternallyBlurred = false;
+      if (
+        state.active &&
+        !state.paused &&
+        state.focusedField &&
+        document.activeElement?.dataset?.field === state.focusedField
+      ) {
+        state.focusStartedAtMs = performance.now();
+      }
+    });
+    document.addEventListener("keydown", (e) => {
+      if (!state.active) return;
+      if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
+        e.preventDefault();
+        els.addRowBtn.click();
+      } else if (e.altKey && e.key.toLowerCase() === "p") {
+        e.preventDefault();
+        togglePause();
+      }
+    });
+
+    // Boot
+    (async () => {
+      state.participantId = loadOrCreateParticipantId();
+      try {
+        const manifestResp = await fetch("/public_manifest.json", { cache: "no-store" });
+        if (!manifestResp.ok) {
+          throw new Error("Missing public_manifest.json");
+        }
+        const manifest = await manifestResp.json();
+        const quotes = Array.isArray(manifest?.quotes) ? manifest.quotes : [];
+        quotes.forEach((q) => {
+          state.manifestQuotes.set(q.quote_id, q);
+        });
+
+        const sessResp = await fetch("/api/session", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            participant_id: state.participantId,
+            check_only: true,
+          }),
+        });
+        const sessData = await sessResp.json();
+        if (sessResp.ok && sessData.registered) {
+          applySessionData(sessData);
+          els.intakeModal.classList.add("hidden");
+          renderCurrentQuote();
+        } else {
+          els.progressBadge.textContent = `0 / ${quotes.length} completed`;
+          els.intakeModal.classList.remove("hidden");
+          syncViewportGate();
+        }
+      } catch {
+        els.progressBadge.textContent = "Setup Error";
+        els.intakeModal.classList.remove("hidden");
+        els.intakeErrorMsg.textContent =
+          "Failed to load study manifest or session API. Verify public_manifest.json and D1 bindings.";
+        syncViewportGate();
+      }
+    })();
+  </script>
+</body>
+</html>

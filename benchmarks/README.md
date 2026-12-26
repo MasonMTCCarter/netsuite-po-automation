@@ -6,6 +6,7 @@ Reproducible evaluation harness for the KU Spring 2027 Undergraduate Research Sy
 
 - `catalog.py`, `scenarios.py`, `renderers.py`, `generate_corpus.py` — synthetic vendor quote corpus generator (500 train / 500 test + 100-quote variance subset).
 - `evaluate.py` — unified line-item F1, hybrid schema validity, PR hallucination, and freight/tax leakage scorer.
+- `human_baseline/` — timed, blinded local split-screen workstation (`H1`) capturing full manual-entry process telemetry alongside `evaluate.py`-compatible predictions.
 - `azure/` — Azure AI Document Intelligence (`doc_intelligence.py`) and Azure AI Foundry (`run_foundry_models.py`, `setup_deployments.sh`) runners (`F1–F4`).
 - `free_apis/` — hosted API runners for Cloudflare Workers AI (`run_cloudflare_models.py`), Groq (`run_groq_models.py`), and Google AI Studio Gemini (`run_gemini_models.py`).
 - `kaggle/` — Kaggle GPU kernels (`A–E`), dataset staging (`prepare_dataset.sh`), Kaggle Community Benchmarks frontier harness (`kbench_frontier_eval.py`, `G1+`), and result puller (`pull_results.sh`).
@@ -32,6 +33,14 @@ Reproducible evaluation harness for the KU Spring 2027 Undergraduate Research Sy
 .venv/bin/python benchmarks/evaluate.py \
   --manifest benchmarks/data/test/manifest.jsonl \
   --predictions benchmarks/runs/synthetic/azure/contender_azure_gpt_4_1_mini_predictions.jsonl
+
+# Run timed, blinded H1 human manual baseline (10 quotes: 2 per archetype)
+.venv/bin/python -m benchmarks.human_baseline.server \
+  --manifest benchmarks/data/real_world/manifest.jsonl \
+  --output-dir benchmarks/runs/real_world/human \
+  --n-per-archetype 2 \
+  --seed 2027 \
+  --participant P1
 
 # Lint & test gate
 .venv/bin/ruff check src tests benchmarks

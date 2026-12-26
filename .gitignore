@@ -23,3 +23,6 @@ kaggle.json
 **/lora_adapter/
 benchmarks/**/*.jsonl
 benchmarks/**/*.log
+benchmarks/human_baseline/cloudflare/public/quotes/
+benchmarks/human_baseline/cloudflare/public/public_manifest.json
+.wrangler/

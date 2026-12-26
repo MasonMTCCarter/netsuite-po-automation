@@ -1,0 +1,24 @@
+# Cloudflare Pages + D1 configuration for the KU H1 Human Manual Baseline study.
+#
+# Setup steps:
+# 1. Create the D1 database:
+#      wrangler d1 create ku-h1-baseline-db
+# 2. Replace `database_id` below with the UUID printed by `wrangler d1 create`.
+# 3. Apply the schema migration (local + remote):
+#      wrangler d1 migrations apply ku-h1-baseline-db --local
+#      wrangler d1 migrations apply ku-h1-baseline-db --remote
+# 4. Configure the offline export bearer secret on your Pages project:
+#      wrangler pages secret put EXPORT_TOKEN --project-name=ku-h1-human-baseline
+# 5. Export the blinded public pack and deploy:
+#      .venv/bin/python -m benchmarks.human_baseline.export_public_pack
+#      wrangler pages deploy ./public --project-name=ku-h1-human-baseline
+
+name = "ku-h1-human-baseline"
+pages_build_output_dir = "./public"
+compatibility_date = "2026-12-26"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "ku-h1-baseline-db"
+database_id = "6b47a54d-94e6-45db-acc5-494ecd6069a7" # Replace with ID from: wrangler d1 create ku-h1-baseline-db
+migrations_dir = "migrations"
