@@ -178,15 +178,18 @@ def _tara3_section(tara3_rows: list[dict[str, Any]]) -> list[str]:
     lines = [
         "## 10. 3-Pass Determinism (`TARa@3`)",
         "",
-        "| Split | ID | Quotes | Exact 3-Pass Identical (`TARa@3`) | MPN F1 Mean ± SD (Spread) | Scanned MPN F1 Mean ± SD (Spread) |",
-        "| --- | --- | ---: | --- | --- | --- |",
+        "| Split | ID | Modality | Quotes | Exact 3-Pass Identical (`TARa@3`) | MPN F1 Mean ± SD (Spread) | Scanned MPN F1 Mean ± SD (Spread) |",
+        "| --- | --- | --- | ---: | --- | --- | --- |",
     ]
     for row in tara3_rows:
+        mod = row.get("modality", "—")
         if row.get("skipped"):
-            lines.append(f"| `{row['split']}` | `{row['contender_id']}` | — | skipped ({row['reason']}) | — | — |")
+            lines.append(
+                f"| `{row['split']}` | `{row['contender_id']}` | `{mod}` | — | skipped ({row['reason']}) | — | — |"
+            )
             continue
         lines.append(
-            f"| `{row['split']}` | `{row['contender_id']}` | {row['total_quotes']} "
+            f"| `{row['split']}` | `{row['contender_id']}` | `{mod}` | {row['total_quotes']} "
             f"| {_fmt(row['tara3_rate'])} ({row['all_identical_quotes']}/{row['total_quotes']}) "
             f"| {_fmt(row['mpn_f1_mean'])} ± {_fmt(row['mpn_f1_std'])} ({_fmt(row['mpn_f1_spread'])}) "
             f"| {_fmt(row['scanned_mpn_f1_mean'])} ± {_fmt(row['scanned_mpn_f1_std'])} ({_fmt(row['scanned_mpn_f1_spread'])}) |"
@@ -206,6 +209,164 @@ def _grouped_by_modality(section_title: str, rows: list[dict[str, Any]]) -> list
                 reverse=True,
             )
             lines.extend(_leaderboard_table(f"### Modality: `{modality}`", subset_sorted))
+    return lines
+
+
+def _guardrail_section(gh: dict[str, Any]) -> list[str]:
+    lines = [
+        "## 11. Issue #2: Counterfactual `PR #` Grounding, Error Capture & E-vs-B Forensics",
+        "",
+        "### 11a. Verbatim `PR #` Grounding Filter (Tier-R Contenders with `N4 > 0`)",
+        "",
+        "| ID | Mode | N4 Before -> After | N4 Delta (95% CI, McNemar p) | PR F1 Before -> After | N3 Before -> After | Stripped Items |",
+        "| --- | --- | --- | --- | --- | --- | ---: |",
+    ]
+    rows = gh.get("hallucinating_tier_r", [])
+    if not rows:
+        lines.append("| — | No Tier-R PR# hallucinations detected | — | — | — | — | — |")
+    for row in rows:
+        for mode in ("strict", "alnum_norm", "token_all"):
+            m = row["guardrail_a_modes"][mode]
+            bef, aft = m["before"], m["after"]
+            d_n4 = m["deltas"]["n4_halluc_delta"]
+            mc = m["deltas"]["n4_halluc_mcnemar"]
+            lines.append(
+                f"| `{row['contender_id']}` | `{mode}` "
+                f"| {_fmt(bef['n4_hallucination_rate'])} -> {_fmt(aft['n4_hallucination_rate'])} "
+                f"| {d_n4['delta']:+.4f} [{d_n4['ci_low']:+.4f}, {d_n4['ci_high']:+.4f}], p={_fmt(mc['p_value'], 4)} "
+                f"| {_fmt(bef['pr_f1'])} -> {_fmt(aft['pr_f1'])} "
+                f"| {_fmt(bef['n3_false_abstention_rate'])} -> {_fmt(aft['n3_false_abstention_rate'])} "
+                f"| {m['stripped_pr_items']} |"
+            )
+    lines.append("")
+
+    forensics = gh.get("e_vs_b_forensics", {})
+    if "tier_r_E" in forensics and "tier_r_B" in forensics:
+        lines.extend(
+            [
+                "### 11b. Contender E vs. Contender B Tier-R MPN Failure Taxonomy",
+                "",
+                "| Failure Bucket | E Count (%) | B Count (%) |",
+                "| --- | ---: | ---: |",
+            ]
+        )
+        fe, fb = forensics["tier_r_E"], forensics["tier_r_B"]
+        for bucket, e_info in fe["buckets"].items():
+            b_info = fb["buckets"][bucket]
+            lines.append(
+                f"| `{bucket}` | {e_info['count']} ({e_info['pct_of_errors']:.1f}%) "
+                f"| {b_info['count']} ({b_info['pct_of_errors']:.1f}%) |"
+            )
+        lines.append(
+            f"| **Total Errors (MPN F1)** | **{fe['total_errors']} ({_fmt(fe['mpn_f1'])})** "
+            f"| **{fb['total_errors']} ({_fmt(fb['mpn_f1'])})** |"
+        )
+        lines.append("")
+
+    struct_rows = sorted(
+        gh.get("structural_summary_tier_r", []),
+        key=lambda r: r["quote_error_capture"]["recall"],
+        reverse=True,
+    )
+    if struct_rows:
+        lines.extend(
+            [
+                "### 11c. Structural & Arithmetic Error-Capture Matrix (Top 15 Tier-R by Recall)",
+                "",
+                "| ID | Flagged Rate | Quote Err P / R / F1 | False Alarm | Silent Miss | MPN Err Recall |",
+                "| --- | ---: | --- | ---: | ---: | ---: |",
+            ]
+        )
+        for r in struct_rows[:15]:
+            qc = r["quote_error_capture"]
+            mc = r["mpn_error_capture"]
+            lines.append(
+                f"| `{r['contender_id']}` | {_fmt(r['flagged_quote_rate'])} "
+                f"| {_fmt(qc['precision'], 3)} / {_fmt(qc['recall'], 3)} / {_fmt(qc['f1'], 3)} "
+                f"| {_fmt(qc['false_alarm_rate'], 3)} | {_fmt(qc['silent_error_miss_rate'], 3)} "
+                f"| {_fmt(mc['recall'], 3)} |"
+            )
+        lines.append("")
+    return lines
+
+
+def _format_tau_span(taus: list[float]) -> str:
+    if not taus:
+        return "—"
+    if len(taus) == 1:
+        return _fmt(taus[0], 2)
+    return f"{_fmt(min(taus), 2)}–{_fmt(max(taus), 2)}"
+
+
+def _collapse_pareto_rows(rows: list[dict[str, Any]]) -> list[tuple[dict[str, Any], list[float]]]:
+    grouped: dict[tuple[Any, ...], tuple[dict[str, Any], list[float]]] = {}
+    for p in rows:
+        key = (
+            p["tier1_id"],
+            p["tier2_id"],
+            p["policy"],
+            p["escalation_rate"],
+            p["blended_cost_per_quote"],
+            p["blended_mpn_f1"],
+        )
+        if key not in grouped:
+            grouped[key] = (p, [])
+        if p.get("tau") is not None:
+            grouped[key][1].append(float(p["tau"]))
+    return list(grouped.values())
+
+
+def _cascade_section(ch: dict[str, Any]) -> list[str]:
+    if ch.get("skipped"):
+        return []
+    lines = [
+        "## 12. Issue #3: Offline Two-Stage Cascade Routing, Pareto Frontier & LOOCV",
+        "",
+        "### 12a. Cost-vs-Accuracy Pareto-Optimal Frontier (Deployable Policies & Baselines)",
+        "",
+        "*(Equivalent `tau` ties sharing the same `(Tier-1, Tier-2, policy, esc, cost, F1)` are grouped; `Non-Inf vs T2` tests against that row's paired `Tier-2`. Full weak-Pareto list is in `cascade_routing_simulation.json`.)*",
+        "",
+        "| Tier-1 -> Tier-2 | Policy | tau | Esc Rate | Blended MPN F1 | Cost/q ($) | Savings vs T2 | Mean Lat (s) | Oracle Cap | Non-Inf vs T2 |",
+        "| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | :---: |",
+    ]
+    for p, taus in _collapse_pareto_rows(ch.get("pareto_frontier_cost", [])):
+        tau_s = _format_tau_span(taus)
+        cost_s = f"${p['blended_cost_per_quote']:.5f}" if p.get("blended_cost_per_quote") is not None else "—"
+        sav_s = f"{p['cost_savings_vs_tier2_pct']:+.1f}%" if p.get("cost_savings_vs_tier2_pct") is not None else "—"
+        lat_s = _fmt(p.get("blended_mean_latency_s"), 2)
+        cap_s = _fmt(p.get("oracle_capture_ratio"), 3)
+        ni_s = "YES" if p.get("non_inferior_vs_tier2") else "NO"
+        lines.append(
+            f"| `{p['tier1_id']}` -> `{p['tier2_id']}` | `{p['policy']}` | {tau_s} "
+            f"| {_fmt(p['escalation_rate'], 3)} | {_fmt(p['blended_mpn_f1'])} "
+            f"| {cost_s} | {sav_s} | {lat_s} | {cap_s} | {ni_s} |"
+        )
+    lines.append("")
+
+    loocv_rows = [r for r in ch.get("loocv_summary", []) if r["tier2_id"] in ("G4-Native-PDF", "G5-Native-PDF")]
+    if loocv_rows:
+        lines.extend(
+            [
+                "### 12b. LOOCV Out-of-Sample Threshold Stability (`budget<=0.30`, `G4-Native-PDF` & `G5-Native-PDF`)",
+                "",
+                "| Tier-1 -> Tier-2 | Conf Uniq (SD) | Conf-Only LOOCV F1 (Esc, tau SD) | Hybrid-OR LOOCV F1 (Esc, tau SD) | In-Sample -> LOOCV Gap (Conf) |",
+                "| --- | ---: | --- | --- | ---: |",
+            ]
+        )
+        for r in loocv_rows:
+            cs = r["tier1_conf_stats"]
+            lc = r["confidence_only"]
+            lh = r["hybrid_or"]
+            if lc.get("skipped") or lh.get("skipped"):
+                continue
+            lines.append(
+                f"| `{r['tier1_id']}` -> `{r['tier2_id']}` "
+                f"| {cs['unique_conf_count']} ({_fmt(cs['conf_std'], 3)}) "
+                f"| {_fmt(lc['loocv_blended_mpn_f1'])} ({_fmt(lc['loocv_escalation_rate'], 2)}, {lc['tau_std']:.3f}) "
+                f"| {_fmt(lh['loocv_blended_mpn_f1'])} ({_fmt(lh['loocv_escalation_rate'], 2)}, {lh['tau_std']:.3f}) "
+                f"| {lc['optimism_gap']:+.4f} |"
+            )
+        lines.append("")
     return lines
 
 
@@ -236,4 +397,8 @@ def generate_symposium_tables_md(summary: dict[str, Any]) -> str:
     lines.extend(_wilson_section(contenders))
     lines.extend(_calibration_and_pr_section(contenders))
     lines.extend(_tara3_section(summary["tara3"]))
+    if "guardrail_highlights" in summary:
+        lines.extend(_guardrail_section(summary["guardrail_highlights"]))
+    if "cascade_highlights" in summary:
+        lines.extend(_cascade_section(summary["cascade_highlights"]))
     return "\n".join(lines).rstrip() + "\n"

@@ -84,24 +84,29 @@ def _index_contenders(summary: dict[str, Any]) -> dict[str, dict[str, Any]]:
 
 _FIG1_OFFSETS: dict[str, tuple[float, float, str]] = {
     "F3": (-10, -2, "right"),
-    "G3": (8, 2, "left"),
-    "F2": (-9, -6, "right"),
-    "F2-Vision": (9, 8, "left"),
-    "G5": (9, -8, "left"),
+    "G3": (0, 14, "center"),
+    "G3-Text": (8, -14, "left"),
+    "F2": (-10, -8, "right"),
+    "F2-Vision": (-10, 18, "right"),
+    "F2-Native-PDF": (8, 22, "left"),
+    "G5": (-10, -10, "right"),
+    "G5-Native-PDF": (8, 34, "left"),
     "F1": (9, -4, "left"),
-    "G6": (-12, -2, "right"),
-    "G7": (9, -14, "left"),
-    "G8": (-10, 12, "right"),
-    "G4": (9, 10, "left"),
-    "Cohere-Command-A-Text": (-12, -16, "right"),
-    "G10": (0, 28, "center"),
-    "F4": (-10, 12, "right"),
-    "Cohere-Command-A-Plus-Vision": (-14, -44, "right"),
-    "Groq-gpt-oss-120b": (16, -8, "left"),
-    "G2": (-10, 18, "right"),
-    "CF-Llama4-Scout": (10, 18, "left"),
-    "G9": (14, 2, "left"),
-    "Cohere-Command-A-Vision": (10, -10, "left"),
+    "G6": (9, -18, "left"),
+    "G7": (-9, -12, "right"),
+    "G8": (-10, 16, "right"),
+    "G4": (0, 22, "center"),
+    "G4-Native-PDF": (6, 26, "left"),
+    "CF-Mistral-Small-3.1-24B": (12, 16, "left"),
+    "Cohere-Command-A-Text": (0, -78, "center"),
+    "F4": (-8, -32, "right"),
+    "G10": (4, -46, "left"),
+    "Cohere-Command-A-Plus-Vision": (-6, -58, "right"),
+    "Groq-gpt-oss-120b": (10, -28, "left"),
+    "G2": (-8, 22, "right"),
+    "CF-Llama4-Scout": (10, 22, "left"),
+    "G9": (14, -4, "left"),
+    "Cohere-Command-A-Vision": (10, -8, "left"),
     "F5-Vision": (-10, 2, "right"),
     "F5-Text": (9, -4, "left"),
     "G1-TierR": (-10, 4, "right"),
@@ -151,7 +156,9 @@ def _render_fig1_pareto(summary: dict[str, Any], out_dir: Path) -> None:
             "Cohere-Command-A-Vision", "Cohere A Vis"
         ).replace("Cohere-Command-A-Text", "Cohere A Text").replace(
             "Groq-gpt-oss-120b", "Groq-120b"
-        ).replace("CF-Llama4-Scout", "CF-Scout")
+        ).replace("CF-Llama4-Scout", "CF-Scout").replace(
+            "CF-Mistral-Small-3.1-24B", "CF-Mistral"
+        ).replace("-Native-PDF", "-PDF")
         if r["integrity"]["executed_ok"] < r["integrity"]["total_manifest_quotes"]:
             short_lbl = f"{short_lbl}*"
         ax.annotate(
@@ -191,6 +198,7 @@ def _render_fig2_hybrid_lift(by_key: dict[str, dict[str, Any]], out_dir: Path) -
         ("tier_s_500:F4", "F4"),
         ("tier_s_100:F5", "F5"),
         ("tier_s_100:G1_s100", "G1*"),
+        ("tier_s_500:G3_s500", "G3"),
         ("tier_s_500:G5_s500", "G5"),
     ]
     present = [(by_key[k], lbl) for k, lbl in desired if k in by_key]
@@ -299,10 +307,13 @@ def _render_fig4_heatmap(by_key: dict[str, dict[str, Any]], out_dir: Path) -> No
     ordered_keys = [
         "tier_r_35:G2",
         "tier_r_35:G3",
+        "tier_r_35:G3-Text",
         "tier_r_35:G1-TierR",
         "tier_r_35:G8",
+        "tier_r_35:G4-Native-PDF",
         "tier_r_35:G4",
         "tier_r_35:G5",
+        "tier_r_35:G5-Native-PDF",
         "tier_r_35:G6",
         "tier_r_35:G7",
         "tier_r_35:G9",
@@ -310,7 +321,9 @@ def _render_fig4_heatmap(by_key: dict[str, dict[str, Any]], out_dir: Path) -> No
         "tier_r_35:Cohere-Command-A-Plus-Vision",
         "tier_r_35:Cohere-Command-A-Text",
         "tier_r_35:CF-Llama4-Scout",
+        "tier_r_35:CF-Mistral-Small-3.1-24B",
         "tier_r_35:Groq-gpt-oss-120b",
+        "tier_r_35:F2-Native-PDF",
         "tier_r_35:F2-Vision",
         "tier_r_35:F3",
     ]
@@ -359,10 +372,233 @@ def _render_fig4_heatmap(by_key: dict[str, dict[str, Any]], out_dir: Path) -> No
     _save_both(fig, out_dir, "fig4_frontier_field_heatmap")
 
 
+def _top_pr_grounding_rows(guardrail: dict[str, Any], limit: int = 10) -> list[dict[str, Any]]:
+    rows = [
+        r
+        for r in guardrail.get("contenders", [])
+        if r.get("split") == "tier_r_35"
+        and r["guardrail_a_modes"]["alnum_norm"]["before"]["n4_hallucination_quotes"] > 0
+    ]
+    rows.sort(
+        key=lambda r: r["guardrail_a_modes"]["alnum_norm"]["before"]["n4_hallucination_rate"],
+        reverse=True,
+    )
+    return rows[:limit]
+
+
+def _plot_pr_grounding_metric(
+    ax: plt.Axes,
+    rows: list[dict[str, Any]],
+    *,
+    metric_key: str,
+    scale: float,
+    ylabel: str,
+    title: str,
+    ylim: tuple[float, float] | None = None,
+    legend_loc: str = "upper right",
+) -> None:
+    if not rows:
+        ax.text(0.5, 0.5, "No Tier-R PR# hallucinations", ha="center", va="center")
+        ax.set_title(title)
+        return
+    labels = [r["contender_id"] for r in rows]
+    bef = [r["guardrail_a_modes"]["alnum_norm"]["before"][metric_key] * scale for r in rows]
+    aft_strict = [r["guardrail_a_modes"]["strict"]["after"][metric_key] * scale for r in rows]
+    aft_alnum = [r["guardrail_a_modes"]["alnum_norm"]["after"][metric_key] * scale for r in rows]
+    aft_tok = [r["guardrail_a_modes"]["token_all"]["after"][metric_key] * scale for r in rows]
+    x = np.arange(len(labels))
+    w = 0.2
+    ax.bar(x - 1.5 * w, bef, w, color=KU_CRIMSON, label="Before")
+    ax.bar(x - 0.5 * w, aft_strict, w, color=KU_BLUE, label="strict")
+    ax.bar(x + 0.5 * w, aft_alnum, w, color=KU_GOLD, label="alnum_norm")
+    ax.bar(x + 1.5 * w, aft_tok, w, color=KU_GRAY, label="token_all")
+    ax.set_xticks(x)
+    ax.set_xticklabels(labels, rotation=32, ha="right", fontsize=7.3)
+    ax.set_ylabel(ylabel)
+    ax.set_title(title)
+    if ylim is not None:
+        ax.set_ylim(*ylim)
+    ax.grid(True, axis="y", linestyle="--", alpha=0.65)
+    ax.legend(frameon=True, fontsize=7.2, ncol=2, loc=legend_loc)
+
+
+def _plot_evb_taxonomy_panel(ax: plt.Axes, guardrail: dict[str, Any]) -> None:
+    forensics = guardrail.get("e_vs_b_forensics", {})
+    fe = forensics.get("tier_r_E")
+    fb = forensics.get("tier_r_B")
+    if not fe or not fb:
+        ax.text(0.5, 0.5, "E vs B forensics unavailable", ha="center", va="center")
+        ax.set_title("(c) Contender E vs. B MPN Error Taxonomy")
+        return
+    bucket_labels = {
+        "blank_omitted": "Blank / Omitted",
+        "vendor_sku_or_wrong_column": "Vendor SKU / Wrong Col",
+        "truncation_or_affix_drift": "Truncation / Affix",
+        "format_or_char_mutation": "Format / Char Mutation",
+        "hallucinated_or_synthetic_drift": "Hallucinated / Synth Drift",
+        "item_count_or_alignment_drop": "Row Count / Align Drop",
+    }
+    buckets = list(fe["buckets"].keys())
+    y = np.arange(len(buckets))
+    h = 0.36
+    e_counts = [fe["buckets"][b]["count"] for b in buckets]
+    b_counts = [fb["buckets"][b]["count"] for b in buckets]
+    ax.barh(y + h / 2, e_counts, h, color=KU_CRIMSON, label=f"E QLoRA (n={fe['total_errors']}, F1={fe['mpn_f1']:.3f})")
+    ax.barh(y - h / 2, b_counts, h, color=KU_BLUE, label=f"B Zero-Shot (n={fb['total_errors']}, F1={fb['mpn_f1']:.3f})")
+    for i, (ec, bc) in enumerate(zip(e_counts, b_counts, strict=True)):
+        if ec > 0:
+            ax.text(ec + 0.8, y[i] + h / 2, str(ec), va="center", fontsize=7.5, color=KU_CRIMSON)
+        if bc > 0:
+            ax.text(bc + 0.8, y[i] - h / 2, str(bc), va="center", fontsize=7.5, color=KU_BLUE)
+    ax.set_yticks(y)
+    ax.set_yticklabels([bucket_labels.get(b, b) for b in buckets], fontsize=8.0)
+    ax.set_xlabel("Error Count (Item-Level MPN Mismatches + Drops)")
+    ax.set_title("(c) Contender E vs. B MPN Failure Taxonomy")
+    ax.set_xlim(0, max(max(e_counts, default=1), max(b_counts, default=1)) * 1.18 + 2)
+    ax.grid(True, axis="x", linestyle="--", alpha=0.65)
+    ax.legend(frameon=True, fontsize=7.4, loc="lower right")
+
+
+def _render_fig_guardrail_counterfactual(guardrail: dict[str, Any], out_dir: Path) -> None:
+    rows = _top_pr_grounding_rows(guardrail, limit=10)
+    fig, (ax1, ax2, ax3) = plt.subplots(1, 3, figsize=(16.8, 5.4))
+    _plot_pr_grounding_metric(
+        ax1,
+        rows,
+        metric_key="n4_hallucination_rate",
+        scale=100.0,
+        ylabel="PR# Hallucination Rate N4 (%)",
+        title="(a) PR# Hallucination N4 (3 Modes)",
+        ylim=(0.0, 52.0),
+        legend_loc="upper right",
+    )
+    _plot_pr_grounding_metric(
+        ax2,
+        rows,
+        metric_key="pr_f1",
+        scale=1.0,
+        ylabel="PR# Micro F1",
+        title="(b) PR# Micro F1 (3 Modes)",
+        ylim=(0.45, 0.92),
+        legend_loc="upper left",
+    )
+    _plot_evb_taxonomy_panel(ax3, guardrail)
+    fig.suptitle("Issue #2: Counterfactual PR# Guardrail & Synthetic-to-Real Collapse Forensics", fontweight="bold", y=1.02)
+    fig.tight_layout()
+    _save_both(fig, out_dir, "fig_guardrail_counterfactual")
+
+
+def _plot_cascade_policy_points(ax: plt.Axes, cascade: dict[str, Any]) -> None:
+    policy_styles: dict[str, tuple[str, str, str]] = {
+        "confidence_only": (KU_GRAY, "o", "Confidence-only"),
+        "structural_guardrail": (KU_GOLD, "s", "Structural guardrail"),
+        "archetype_plus_structural": (KU_BLUE, "^", "Archetype + structural"),
+        "hybrid_or": (KU_CRIMSON, "D", "Hybrid OR"),
+    }
+    seen: set[str] = set()
+    for pair in cascade.get("pairs", []):
+        if pair.get("tier2_mean_cost_usd") is None:
+            continue
+        for pt in pair.get("policies", []):
+            pol = pt["policy"]
+            if pol not in policy_styles or pt.get("blended_cost_per_quote") is None:
+                continue
+            color, marker, lbl = policy_styles[pol]
+            ax.scatter(
+                float(pt["blended_cost_per_quote"]) * 1000.0,
+                float(pt["blended_mpn_f1"]),
+                c=color,
+                marker=marker,
+                s=26,
+                alpha=0.58,
+                edgecolors="none",
+                label=lbl if pol not in seen else None,
+                zorder=2,
+            )
+            seen.add(pol)
+
+
+def _plot_cascade_baselines(ax: plt.Axes, cascade: dict[str, Any]) -> None:
+    seen_t1 = False
+    seen_t2 = False
+    seen_t2_ids: set[str] = set()
+    seen_t1_ids: set[str] = set()
+    for pair in cascade.get("pairs", []):
+        if pair.get("tier2_mean_cost_usd") is None:
+            continue
+        b1 = pair["baseline_tier1_only"]
+        if pair["tier1_id"] not in seen_t1_ids and b1.get("blended_cost_per_quote") is not None:
+            seen_t1_ids.add(pair["tier1_id"])
+            ax.scatter(
+                float(b1["blended_cost_per_quote"]) * 1000.0,
+                float(b1["blended_mpn_f1"]),
+                c="#0F172A",
+                marker="X",
+                s=52,
+                label="Tier-1 solo" if not seen_t1 else None,
+                zorder=4,
+            )
+            seen_t1 = True
+        b2 = pair["standalone_tier2"]
+        if pair["tier2_id"] not in seen_t2_ids and b2.get("blended_cost_per_quote") is not None:
+            seen_t2_ids.add(pair["tier2_id"])
+            x2 = float(b2["blended_cost_per_quote"]) * 1000.0
+            y2 = float(b2["blended_mpn_f1"])
+            ax.scatter(
+                x2,
+                y2,
+                c="#16A34A",
+                marker="*",
+                s=130,
+                label="Tier-2 solo" if not seen_t2 else None,
+                zorder=5,
+            )
+            dx, dy, ha = (8, -10, "left") if pair["tier2_id"] == "G5-Native-PDF" else (-8, -12, "right")
+            ax.annotate(pair["tier2_id"], (x2, y2), xytext=(dx, dy), textcoords="offset points", fontsize=7.6, ha=ha)
+            seen_t2 = True
+
+
+def _render_fig_cascade_pareto(cascade: dict[str, Any], out_dir: Path) -> None:
+    if cascade.get("skipped"):
+        return
+    fig, ax = plt.subplots(figsize=(10.2, 6.0))
+    _plot_cascade_policy_points(ax, cascade)
+    _plot_cascade_baselines(ax, cascade)
+
+    frontier = cascade.get("pareto_frontier_cost", [])
+    if frontier:
+        fx = [float(p["blended_cost_per_quote"]) * 1000.0 for p in frontier]
+        fy = [float(p["blended_mpn_f1"]) for p in frontier]
+        ax.plot(fx, fy, color="#0F172A", linewidth=2.0, linestyle="-", label="Deployable Pareto frontier", zorder=6)
+
+    oracle = cascade.get("oracle_frontier_cost", [])
+    if oracle:
+        ox = [float(p["blended_cost_per_quote"]) * 1000.0 for p in oracle]
+        oy = [float(p["blended_mpn_f1"]) for p in oracle]
+        ax.plot(ox, oy, color=KU_BLUE, linewidth=1.6, linestyle="--", marker="^", markersize=5, label="Oracle ceiling frontier", zorder=5)
+
+    ax.set_xlabel("Blended API Cost per 1,000 Quotes (USD, logged OpenRouter + $0 free/local)")
+    ax.set_ylabel("Tier-R Micro MPN F1")
+    ax.set_title("Issue #3: Offline Two-Stage Cascade Routing Pareto Frontier (Tier-R, n=35)")
+    ax.set_ylim(0.75, 1.01)
+    ax.grid(True, linestyle="--", alpha=0.65, zorder=0)
+    ax.legend(frameon=True, facecolor="white", edgecolor="#E2E8F0", fontsize=8.0, loc="lower right")
+    fig.text(
+        0.01,
+        -0.02,
+        "Note: Only cost-logged Tier-2 contenders (G4-Native-PDF, G5-Native-PDF) appear on USD axis; G7/G8/G9 tracked on latency frontier in JSON.",
+        fontsize=7.4,
+        color=KU_GRAY,
+    )
+    _save_both(fig, out_dir, "fig_cascade_pareto")
+
+
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description="Render KU symposium figures from audit_summary.json.")
     parser.add_argument("--summary", type=Path, required=True)
     parser.add_argument("--output-dir", type=Path, required=True)
+    parser.add_argument("--guardrail-json", type=Path, default=None)
+    parser.add_argument("--cascade-json", type=Path, default=None)
     args = parser.parse_args(argv)
 
     summary = json.loads(args.summary.read_text(encoding="utf-8"))
@@ -372,6 +608,12 @@ def main(argv: list[str] | None = None) -> None:
     _render_fig2_hybrid_lift(by_key, args.output_dir)
     _render_fig3_ablations(by_key, args.output_dir)
     _render_fig4_heatmap(by_key, args.output_dir)
+    if args.guardrail_json is not None and args.guardrail_json.exists():
+        guardrail = json.loads(args.guardrail_json.read_text(encoding="utf-8"))
+        _render_fig_guardrail_counterfactual(guardrail, args.output_dir)
+    if args.cascade_json is not None and args.cascade_json.exists():
+        cascade = json.loads(args.cascade_json.read_text(encoding="utf-8"))
+        _render_fig_cascade_pareto(cascade, args.output_dir)
 
 
 if __name__ == "__main__":

@@ -153,6 +153,70 @@ def _call_foundry_chat(
     raise RuntimeError(f"Exhausted retries for deployment {deployment}.")
 
 
+def _build_responses_content(
+    rec: dict[str, Any],
+    data_dir: Path,
+) -> list[dict[str, Any]]:
+    prompt = common.build_extraction_prompt(po_number=str(rec.get("po_number", "")))
+    qpath = data_dir / rec["file_path"]
+    if qpath.suffix.lower() == ".pdf":
+        pdf_b64 = base64.b64encode(qpath.read_bytes()).decode("ascii")
+        return [
+            {
+                "type": "input_file",
+                "filename": qpath.name,
+                "file_data": f"data:application/pdf;base64,{pdf_b64}",
+            },
+            {"type": "input_text", "text": prompt},
+        ]
+    doc_text = common.extract_plain_text(qpath, rec["archetype"])
+    return [{"type": "input_text", "text": f"{prompt}\n\n{doc_text[:24_000]}"}]
+
+
+def _extract_responses_text(body: dict[str, Any]) -> str:
+    if body.get("output_text"):
+        return str(body["output_text"])
+    chunks: list[str] = []
+    for item in body.get("output", []):
+        for part in item.get("content", []):
+            if part.get("type") == "output_text" and part.get("text"):
+                chunks.append(str(part["text"]))
+    return "\n".join(chunks)
+
+
+def _call_foundry_responses(
+    session: requests.Session,
+    endpoint: str,
+    api_key: str,
+    deployment: str,
+    content: list[dict[str, Any]],
+    temperature: float,
+) -> tuple[str, dict[str, Any]]:
+    base = endpoint.rstrip("/")
+    url = f"{base}/openai/v1/responses"
+    headers = {"api-key": api_key, "Content-Type": "application/json"}
+    payload: dict[str, Any] = {
+        "model": deployment,
+        "input": [{"role": "user", "content": content}],
+        "text": {"format": {"type": "json_object"}},
+        "max_output_tokens": 6144,
+        "temperature": temperature,
+    }
+
+    for attempt in range(6):
+        resp = session.post(url, headers=headers, json=payload, timeout=180)
+        if resp.status_code == 200:
+            body = resp.json()
+            return _extract_responses_text(body), body.get("usage", {})
+        if resp.status_code in (429, 500, 502, 503, 504) and attempt < 5:
+            retry_after = resp.headers.get("Retry-After")
+            wait_s = float(retry_after) if retry_after and retry_after.isdigit() else min(2**attempt, 20)
+            time.sleep(wait_s)
+            continue
+        raise RuntimeError(f"Foundry Responses {deployment} error ({resp.status_code}): {resp.text[:300]}")
+    raise RuntimeError(f"Exhausted retries for Responses deployment {deployment}.")
+
+
 def _run_one_quote(
     rec: dict[str, Any],
     data_dir: Path,
@@ -162,19 +226,26 @@ def _run_one_quote(
     deployment: str,
     *,
     vision: bool,
+    native_pdf: bool,
     page_cache_dir: Path | None,
     temperature: float,
     contender_tag: str,
 ) -> dict[str, Any]:
     qid = rec["quote_id"]
-    content = _build_message_content(rec, data_dir, md_cache, vision, page_cache_dir)
     t0 = time.perf_counter()
     session = requests.Session()
     usage: dict[str, Any] = {}
     try:
-        raw_text, usage = _call_foundry_chat(
-            session, endpoint, api_key, deployment, content, temperature
-        )
+        if native_pdf:
+            resp_content = _build_responses_content(rec, data_dir)
+            raw_text, usage = _call_foundry_responses(
+                session, endpoint, api_key, deployment, resp_content, temperature
+            )
+        else:
+            content = _build_message_content(rec, data_dir, md_cache, vision, page_cache_dir)
+            raw_text, usage = _call_foundry_chat(
+                session, endpoint, api_key, deployment, content, temperature
+            )
         parsed: Any = common.parse_model_json(raw_text)
     except Exception as exc:
         parsed = f"ERROR: {exc}"
@@ -237,6 +308,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="Send rendered PDF page images directly instead of OCR Markdown text.",
     )
     parser.add_argument(
+        "--native-pdf",
+        action="store_true",
+        help="Send raw PDF bytes via Azure OpenAI Responses API (input_file).",
+    )
+    parser.add_argument(
         "--page-cache-dir",
         type=Path,
         default=None,
@@ -255,7 +331,9 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 def _output_stem(deployment: str, args: argparse.Namespace) -> str:
     slug = deployment.replace(".", "_").replace("-", "_")
     parts = [f"contender_azure_{slug}"]
-    if args.vision:
+    if args.native_pdf:
+        parts.append("native_pdf")
+    elif args.vision:
         parts.append("vision")
     if args.subset == "variance":
         parts.append("variance")
@@ -291,6 +369,7 @@ def _run_deployment(
                     api_key,
                     deployment,
                     vision=args.vision,
+                    native_pdf=args.native_pdf,
                     page_cache_dir=args.page_cache_dir,
                     temperature=args.temperature,
                     contender_tag=contender_tag,

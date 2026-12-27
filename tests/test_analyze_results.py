@@ -7,9 +7,17 @@ import math
 from pathlib import Path
 from typing import Any
 
+from benchmarks.analysis import registry
 from benchmarks.analysis.loader import audit_train_test_leakage, load_deduplicated_predictions
 from benchmarks.analysis.metrics import evaluate_contender
-from benchmarks.analysis.registry import ContenderSpec
+from benchmarks.analysis.registry import (
+    CONTENDER_REGISTRY,
+    HEADLINE_PAIRS,
+    VARIANCE_SPECS,
+    ContenderSpec,
+    VarianceSpec,
+    registry_key,
+)
 from benchmarks.analysis.stats import (
     bootstrap_mpn_f1_ci,
     compute_ece,
@@ -21,6 +29,7 @@ from benchmarks.analysis.stats import (
     paired_permutation_test,
     wilson_ci,
 )
+from benchmarks.analyze_results import _compute_tara3_audits
 from benchmarks.analyze_results import main as analyze_main
 from benchmarks.evaluate import evaluate_predictions
 
@@ -351,3 +360,154 @@ def test_end_to_end_cli_no_figures_on_fixture(tmp_path: Path) -> None:
     assert (out / "symposium_tables.md").read_text(encoding="utf-8").startswith("# KU Spring 2027")
     assert (out / "spot_check_samples.md").read_text(encoding="utf-8").startswith("# Manual Spot-Check")
     assert not list(out.glob("*.png"))
+
+
+def test_registry_integrity_and_new_entries() -> None:
+    keys = [registry_key(spec) for spec in CONTENDER_REGISTRY]
+    assert len(keys) == len(set(keys)), "Duplicate registry_key in CONTENDER_REGISTRY"
+    key_set = set(keys)
+
+    pair_ids = [pair.pair_id for pair in HEADLINE_PAIRS]
+    assert len(pair_ids) == len(set(pair_ids)), "Duplicate pair_id in HEADLINE_PAIRS"
+    for pair in HEADLINE_PAIRS:
+        assert pair.key_a in key_set, f"Missing key_a {pair.key_a} for {pair.pair_id}"
+        assert pair.key_b in key_set, f"Missing key_b {pair.key_b} for {pair.pair_id}"
+
+    var_keys = [(v.split, v.contender_id) for v in VARIANCE_SPECS]
+    assert len(var_keys) == len(set(var_keys)), "Duplicate (split, contender_id) in VARIANCE_SPECS"
+
+    for expected_key in (
+        "tier_r_35:F2-Native-PDF",
+        "tier_r_35:G4-Native-PDF",
+        "tier_r_35:G5-Native-PDF",
+        "tier_r_35:G3-Text",
+        "tier_r_35:CF-Mistral-Small-3.1-24B",
+    ):
+        assert expected_key in key_set
+
+    expected_pairs = {
+        "tier_r_f2_native_pdf_vs_vision",
+        "tier_r_f2_native_pdf_vs_text",
+        "tier_r_g4_native_pdf_vs_jpegs",
+        "tier_r_g5_native_pdf_vs_jpegs",
+        "tier_r_g3_native_pdf_vs_text",
+    }
+    assert expected_pairs.issubset(set(pair_ids))
+
+    var_by_key = {(v.split, v.contender_id): v for v in VARIANCE_SPECS}
+    g5_var = var_by_key[("tier_r_35", "G5-Native-PDF")]
+    assert (g5_var.tier, g5_var.modality, g5_var.max_tokens) == ("tier3_frontier", "native_pdf", 8000)
+    g3_var = var_by_key[("tier_r_35", "G3")]
+    assert (g3_var.tier, g3_var.modality, g3_var.max_tokens) == ("tier3_frontier", "native_pdf", 16384)
+
+
+def test_variance_spec_parameterization_and_tara3_passthrough(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    default_spec = VarianceSpec("F2", "Default", "tier_r_35", ("p1", "p2", "p3"))
+    assert (default_spec.tier, default_spec.modality, default_spec.max_tokens) == (
+        "tier2_azure",
+        "cloud_ocr_md",
+        6144,
+    )
+
+    manifest = [_make_manifest_rec("r1", archetype="digital_pdf", mpn="M1")]
+    p1 = tmp_path / "p1.jsonl"
+    p2 = tmp_path / "p2.jsonl"
+    p3 = tmp_path / "p3.jsonl"
+    for p in (p1, p2, p3):
+        _write_jsonl(
+            p,
+            [
+                {
+                    "quote_id": "r1",
+                    "usage": {"completion_tokens": 8000},
+                    "raw_output": {"shipping_cost": None, "items": [_make_item(mpn="M1")]},
+                }
+            ],
+        )
+
+    custom_spec = VarianceSpec(
+        "G5-Native-PDF",
+        "GPT-6 Luna Native PDF",
+        "tier_r_35",
+        (str(p1.relative_to(tmp_path)), str(p2.relative_to(tmp_path)), str(p3.relative_to(tmp_path))),
+        tier="tier3_frontier",
+        modality="native_pdf",
+        max_tokens=8000,
+    )
+    missing_spec = VarianceSpec(
+        "MISSING",
+        "Missing Model",
+        "tier_r_35",
+        ("nope1.jsonl", "nope2.jsonl", "nope3.jsonl"),
+        tier="tier3_frontier",
+        modality="native_pdf",
+        max_tokens=16384,
+    )
+
+    seen_max_tokens: list[int | None] = []
+    real_loader = load_deduplicated_predictions
+
+    def spy_loader(path: Path, manifest_ids: list[str], max_tokens: int | None = None) -> Any:
+        seen_max_tokens.append(max_tokens)
+        return real_loader(path, manifest_ids, max_tokens=max_tokens)
+
+    monkeypatch.setattr("benchmarks.analyze_results.VARIANCE_SPECS", (custom_spec, missing_spec))
+    monkeypatch.setattr("benchmarks.analyze_results.load_deduplicated_predictions", spy_loader)
+    monkeypatch.setattr(registry, "VARIANCE_SPECS", (custom_spec, missing_spec))
+
+    rows, warnings = _compute_tara3_audits(tmp_path, {"tier_r_35": manifest})
+    assert len(warnings) == 1
+    assert seen_max_tokens == [8000, 8000, 8000]
+    assert rows[0]["skipped"] is False
+    assert (rows[0]["tier"], rows[0]["modality"], rows[0]["max_tokens"]) == (
+        "tier3_frontier",
+        "native_pdf",
+        8000,
+    )
+    assert rows[0]["tara3_rate"] == 1.0
+    assert rows[1]["skipped"] is True
+    assert (rows[1]["tier"], rows[1]["modality"], rows[1]["max_tokens"]) == (
+        "tier3_frontier",
+        "native_pdf",
+        16384,
+    )
+
+
+def test_truncation_detection_across_provider_usage_keys(tmp_path: Path) -> None:
+    pred_path = tmp_path / "preds.jsonl"
+    _write_jsonl(
+        pred_path,
+        [
+            {"quote_id": "azure_hit", "usage": {"output_tokens": 6144}, "raw_output": {"items": []}},
+            {"quote_id": "azure_ok", "usage": {"output_tokens": 2947}, "raw_output": {"items": []}},
+            {
+                "quote_id": "gemini_hit",
+                "usage": {"candidatesTokenCount": 16384},
+                "raw_output": {"items": []},
+            },
+            {
+                "quote_id": "gemini_ok",
+                "usage": {"candidatesTokenCount": 5432},
+                "raw_output": {"items": []},
+            },
+            {
+                "quote_id": "bool_ignored",
+                "usage": {"completion_tokens": True},
+                "raw_output": {"items": []},
+            },
+        ],
+    )
+    res_azure = load_deduplicated_predictions(
+        pred_path, ["azure_hit", "azure_ok"], max_tokens=6144
+    )
+    assert res_azure.truncated_rows == 1
+
+    res_gemini = load_deduplicated_predictions(
+        pred_path, ["gemini_hit", "gemini_ok"], max_tokens=16384
+    )
+    assert res_gemini.truncated_rows == 1
+
+    res_bool = load_deduplicated_predictions(pred_path, ["bool_ignored"], max_tokens=1)
+    assert res_bool.truncated_rows == 0

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -10,6 +11,151 @@ from typing import Any
 from benchmarks.evaluate import _extract_raw_payload, _load_jsonl, _norm_str, _parse_json_payload
 
 _TRUNCATION_FINISH_REASONS: frozenset[str] = frozenset({"length", "max_tokens", "truncated"})
+_OUTPUT_TOKEN_KEYS: tuple[str, ...] = (
+    "completion_tokens",
+    "output_tokens",
+    "candidatesTokenCount",
+)
+_CONFIDENCE_KEYS: tuple[str, ...] = (
+    "Confidence Score",
+    "confidence_score",
+    "confidence",
+)
+
+
+def _coerce_finite_float(value: Any) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float, str)):
+        return None
+    try:
+        num = float(value)
+    except ValueError:
+        return None
+    return num if math.isfinite(num) else None
+
+
+def extract_output_tokens(record: dict[str, Any]) -> int | None:
+    """Return normalized completion/output token count across provider usage schemas."""
+    usage = record.get("usage")
+    if not isinstance(usage, dict):
+        return None
+    for key in _OUTPUT_TOKEN_KEYS:
+        val = usage.get(key)
+        if isinstance(val, (int, float)) and not isinstance(val, bool) and math.isfinite(val):
+            return int(val)
+    return None
+
+
+def extract_usage_cost(record: dict[str, Any]) -> float | None:
+    """Return logged per-quote USD cost if present and finite."""
+    direct = _coerce_finite_float(record.get("cost_usd"))
+    if direct is not None and direct >= 0.0:
+        return direct
+    usage = record.get("usage")
+    if isinstance(usage, dict):
+        nested = _coerce_finite_float(usage.get("cost"))
+        if nested is not None and nested >= 0.0:
+            return nested
+    return None
+
+
+def extract_item_confidence(item: dict[str, Any]) -> tuple[float | None, bool]:
+    """Extract clipped [0, 1] item confidence score; returns (value, is_missing)."""
+    for key in _CONFIDENCE_KEYS:
+        if key not in item:
+            continue
+        num = _coerce_finite_float(item.get(key))
+        if num is not None:
+            return min(1.0, max(0.0, num)), False
+    return None, True
+
+
+def _extract_raw_items(parsed: dict[str, Any]) -> tuple[list[dict[str, Any]], bool]:
+    raw_items = parsed.get("items") or parsed.get("line_items")
+    if raw_items is None:
+        if "items" in parsed or "line_items" in parsed:
+            has_list = isinstance(parsed.get("items"), list) or isinstance(
+                parsed.get("line_items"), list
+            )
+            return ([], False) if has_list else ([], True)
+        return [], False
+    if not isinstance(raw_items, list) or not all(isinstance(it, dict) for it in raw_items):
+        return [], True
+    return list(raw_items), False
+
+
+@dataclass(frozen=True)
+class NormalizedPrediction:
+    """Schema-normalized prediction payload shared across guardrail and cascade modules."""
+
+    parse_failure: bool
+    raw_dict: dict[str, Any] | None
+    items: list[dict[str, Any]]
+    item_confidences: list[float]
+    missing_confidence_items: int
+    min_confidence: float
+    empty_items: bool
+    output_tokens: int | None
+    usage_cost_usd: float | None
+    latency_s: float | None
+
+
+def _empty_normalized(record: dict[str, Any] | None) -> NormalizedPrediction:
+    lat = _coerce_finite_float(record.get("latency_s")) if record is not None else None
+    out_tok = extract_output_tokens(record) if record is not None else None
+    cost = extract_usage_cost(record) if record is not None else None
+    return NormalizedPrediction(
+        parse_failure=True,
+        raw_dict=None,
+        items=[],
+        item_confidences=[],
+        missing_confidence_items=0,
+        min_confidence=0.0,
+        empty_items=False,
+        output_tokens=out_tok,
+        usage_cost_usd=cost,
+        latency_s=lat if (lat is not None and lat >= 0.0) else None,
+    )
+
+
+def normalize_prediction_payload(record: dict[str, Any] | None) -> NormalizedPrediction:
+    """Normalize prediction JSONL record across items/line_items, JSON strings, and errors."""
+    if record is None or is_error_record(record):
+        return _empty_normalized(record)
+    raw_payload = _extract_raw_payload(record)
+    if isinstance(raw_payload, str) and not raw_payload.strip():
+        return _empty_normalized(record)
+    parsed, ok = _parse_json_payload(raw_payload)
+    if not ok or parsed is None:
+        return _empty_normalized(record)
+
+    items, bad_items = _extract_raw_items(parsed)
+    if bad_items:
+        return _empty_normalized(record)
+
+    confs: list[float] = []
+    missing_conf = 0
+    for item in items:
+        val, is_missing = extract_item_confidence(item)
+        if is_missing or val is None:
+            missing_conf += 1
+            confs.append(1.0)
+        else:
+            confs.append(val)
+
+    min_conf = min(confs) if confs else 0.0
+    lat = _coerce_finite_float(record.get("latency_s"))
+    return NormalizedPrediction(
+        parse_failure=False,
+        raw_dict=parsed,
+        items=items,
+        item_confidences=confs,
+        missing_confidence_items=missing_conf,
+        min_confidence=min_conf,
+        empty_items=len(items) == 0,
+        output_tokens=extract_output_tokens(record),
+        usage_cost_usd=extract_usage_cost(record),
+        latency_s=lat if (lat is not None and lat >= 0.0) else None,
+    )
 
 
 def load_jsonl(path: Path) -> list[dict[str, Any]]:
@@ -55,9 +201,14 @@ def _is_truncated_record(record: dict[str, Any], max_tokens: int | None) -> bool
     usage = record.get("usage")
     if not isinstance(usage, dict):
         return False
-    completion_tokens = usage.get("completion_tokens")
-    if isinstance(completion_tokens, (int, float)) and completion_tokens >= max_tokens:
-        return True
+    for key in _OUTPUT_TOKEN_KEYS:
+        token_count = usage.get(key)
+        if (
+            isinstance(token_count, (int, float))
+            and not isinstance(token_count, bool)
+            and token_count >= max_tokens
+        ):
+            return True
     return False
 
 
